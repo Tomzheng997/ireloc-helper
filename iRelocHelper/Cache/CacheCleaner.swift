@@ -537,7 +537,7 @@ struct CacheCleaner {
         let lowered = relativePath.lowercased()
         if let hit = strong.first(where: { lowered.contains($0) }) { return hit }
         let tokens = lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-        let tokenSet = Set(tokens.map(String.init))
+        let tokenSet = Set(tokens.map { String($0) })
         return weak.first { tokenSet.contains($0) }
     }
 
