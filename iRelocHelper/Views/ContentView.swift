@@ -15,12 +15,14 @@ struct ContentView: View {
     enum Tab: String, CaseIterable {
         case home = "首页"
         case apps = "应用"
+        case privacy = "隐私"
         case vpn = "拦截"
 
         var icon: String {
             switch self {
             case .home: return "house.fill"
             case .apps: return "square.grid.2x2.fill"
+            case .privacy: return "hand.raised.fill"
             case .vpn: return "shield.fill"
             }
         }
@@ -55,6 +57,7 @@ struct ContentView: View {
                     switch tab {
                     case .home: homePage
                     case .apps: AppsPage(manager: appGuard)
+                    case .privacy: PrivacyPage(manager: appGuard)
                     case .vpn: vpnPage
                     }
                     if let message = monitor.lastErrorMessage {
