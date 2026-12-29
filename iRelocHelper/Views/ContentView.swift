@@ -11,22 +11,15 @@ struct ContentView: View {
     @StateObject private var appGuard = AppLaunchGuard()
 
     @State private var tab: Tab = .home
-    @State private var latitudeText = ""
-    @State private var longitudeText = ""
-    @State private var nameText = ""
-    @State private var isGCJ02 = false
-    @State private var inputError: String?
 
     enum Tab: String, CaseIterable {
         case home = "首页"
-        case target = "目标"
         case apps = "应用"
         case vpn = "拦截"
 
         var icon: String {
             switch self {
             case .home: return "house.fill"
-            case .target: return "mappin.and.ellipse"
             case .apps: return "square.grid.2x2.fill"
             case .vpn: return "shield.fill"
             }
@@ -61,7 +54,6 @@ struct ContentView: View {
                     topBar
                     switch tab {
                     case .home: homePage
-                    case .target: targetPage
                     case .apps: AppsPage(manager: appGuard)
                     case .vpn: vpnPage
                     }
@@ -79,7 +71,6 @@ struct ContentView: View {
             floatingIsland
         }
         .onAppear {
-            prefillFromTarget()
             if !monitor.isMonitoring {
                 monitor.start()
             }
@@ -252,7 +243,7 @@ struct ContentView: View {
                     "hourglass", .yellow, .black)
         case .noTarget:
             return ("未设目标",
-                    "开始模拟后会自动同步当前位置为目标，也可到「目标」页手动填坐标。",
+                    "在 iReloc 开始模拟后，会自动同步当前模拟位置为目标，不用手动填坐标。",
                     "mappin.slash", .yellow, .black)
         case .unknown:
             return ("等待定位",
@@ -291,7 +282,7 @@ struct ContentView: View {
         card(title: "操作") {
             Button { startIReloc() } label: {
                 row(icon: "location.fill", title: "启动 iReloc",
-                    subtitle: "按目标坐标启动虚拟定位", showChevron: true)
+                    subtitle: "按自动同步的坐标启动虚拟定位", showChevron: true)
             }
             .buttonStyle(.plain)
             divider
@@ -358,94 +349,6 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 目标页
-
-    private var targetPage: some View {
-        VStack(spacing: 20) {
-            card(title: "目标坐标") {
-                VStack(spacing: 16) {
-                    filledField(title: "纬度", text: $latitudeText,
-                                placeholder: "例如 31.230400", keyboard: .numbersAndPunctuation)
-                    filledField(title: "经度", text: $longitudeText,
-                                placeholder: "例如 121.473700", keyboard: .numbersAndPunctuation)
-                    filledField(title: "地点名称（可不填）", text: $nameText,
-                                placeholder: "例如 公司", keyboard: .default)
-                }
-                .padding(20)
-                divider
-                HStack(spacing: 16) {
-                    Image(systemName: "map")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(primary)
-                        .frame(width: 48, height: 48)
-                        .background(primaryContainer)
-                        .clipShape(Circle())
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("GCJ-02 坐标")
-                            .font(.system(size: 22, weight: .semibold))
-                        Text("输入为高德/腾讯坐标时打开")
-                            .font(.title3)
-                            .foregroundColor(onSurfaceVariant)
-                    }
-                    Spacer()
-                    Toggle("", isOn: $isGCJ02)
-                        .labelsHidden()
-                        .tint(primary)
-                }
-                .padding(.horizontal, 20)
-                .frame(minHeight: 76)
-                if let inputError {
-                    Text(inputError)
-                        .font(.title3)
-                        .foregroundColor(.red)
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 16)
-                }
-            }
-            card {
-                Button {
-                    if applyTarget() != nil { tab = .home }
-                } label: {
-                    row(icon: "checkmark.circle.fill", title: "应用目标",
-                        subtitle: "保存并回到首页看锁定状态", showChevron: true)
-                }
-                .buttonStyle(.plain)
-                divider
-                Button {
-                    inputError = nil
-                    monitor.setTarget(nil)
-                } label: {
-                    row(icon: "xmark.circle", title: "清除目标",
-                        subtitle: "停止锁定判定", showChevron: true)
-                }
-                .buttonStyle(.plain)
-            }
-            Text("启动 iReloc 后会跳到 iReloc 界面；切回本 App 即可看锁定状态。远距离模拟若迟迟不锁定，请手动关开一次系统定位服务。")
-                .font(.title3)
-                .foregroundColor(onSurfaceVariant)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func filledField(title: String, text: Binding<String>,
-                             placeholder: String, keyboard: UIKeyboardType) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.title3)
-                .foregroundColor(onSurfaceVariant)
-            TextField(placeholder, text: text)
-                .font(.system(size: 26, design: .monospaced))
-                .keyboardType(keyboard)
-                .autocorrectionDisabled(true)
-                .textInputAutocapitalization(.never)
-                .frame(minHeight: 64)
-                .padding(.horizontal, 16)
-                .background(surfaceContainerHigh)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .accessibilityLabel(title)
-        }
-    }
-
     // MARK: - 拦截页（VPN）
 
     private var vpnPage: some View {
@@ -502,55 +405,18 @@ struct ContentView: View {
 
     // MARK: - 动作
 
-    /// 解析输入框并设为监测目标；成功返回目标，失败写入 inputError 并返回 nil。
-    @discardableResult
-    private func applyTarget() -> TargetCoordinate? {
-        let latText = latitudeText.trimmingCharacters(in: .whitespaces)
-        let lonText = longitudeText.trimmingCharacters(in: .whitespaces)
-        guard let latitude = Double(latText), let longitude = Double(lonText) else {
-            inputError = "纬度和经度要填数字，例如 31.230400 和 121.473700。"
-            return nil
-        }
-        let name = nameText.trimmingCharacters(in: .whitespaces)
-        let target = TargetCoordinate(
-            latitude: latitude,
-            longitude: longitude,
-            altitude: nil,
-            name: name.isEmpty ? nil : name,
-            isGCJ02: isGCJ02
-        )
-        guard target.isValid else {
-            inputError = "坐标超出范围：纬度要在 -90 到 90 之间，经度要在 -180 到 180 之间。"
-            return nil
-        }
-        inputError = nil
-        monitor.setTarget(target)
-        return target
-    }
-
+    /// 坐标自动同步，不再手动填：有自动同步目标就按它启动 iReloc；
+    /// 还没有目标（模拟没开）就只打开 iReloc，让用户在那边选位置，
+    /// 开始模拟后本 App 会自动同步坐标为目标。
     private func startIReloc() {
-        // 输入框没填时用已自动同步的目标，不强迫手动填坐标。
-        let fieldsEmpty = latitudeText.trimmingCharacters(in: .whitespaces).isEmpty
-            && longitudeText.trimmingCharacters(in: .whitespaces).isEmpty
-        guard let target = fieldsEmpty ? monitor.target : applyTarget() else {
-            tab = .target
-            return
-        }
         if !monitor.isMonitoring {
             monitor.start()
         }
-        // 联动层负责拼 ireloc:// URL 并打开；iReloc 会被拉到前台。
-        IRelocLink.start(target)
-    }
-
-    /// 已有目标（例如快捷指令预先设好）时，把输入框填上，方便核对。
-    private func prefillFromTarget() {
-        guard latitudeText.isEmpty, longitudeText.isEmpty,
-              let target = monitor.target else { return }
-        latitudeText = String(format: "%.6f", target.latitude)
-        longitudeText = String(format: "%.6f", target.longitude)
-        nameText = target.name ?? ""
-        isGCJ02 = target.isGCJ02
+        if let target = monitor.target {
+            IRelocLink.start(target)
+        } else if let url = URL(string: "ireloc://refresh") {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
     }
 
     // MARK: - 格式化
