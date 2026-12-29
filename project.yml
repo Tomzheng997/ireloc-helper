@@ -15,6 +15,8 @@ targets:
     platform: iOS
     sources:
       - path: iRelocHelper
+    resources:
+      - path: iRelocHelper/Assets.xcassets
     info:
       path: Config/Info.plist
       properties:
