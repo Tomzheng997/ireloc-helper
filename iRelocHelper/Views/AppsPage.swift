@@ -213,10 +213,10 @@ struct AppsPage: View {
                       subtitle: "后台自动锁，不用切回本 App",
                       isOn: binding(app, \.autoLockAfterClear))
             toggleRow(title: "连内容含定位的文件一起清",
-                      subtitle: "数据库/偏好/WebKit 里存的经纬度城市，先预览再开",
+                      subtitle: "数据库/偏好里存的经纬度城市；登录态文件已排除",
                       isOn: binding(app, \.cleanContentMatched))
             toggleRow(title: "禁止应用改写缓存",
-                      subtitle: "只读锁定，个别应用可能报错",
+                      subtitle: "只读锁定；登录态/Cookie 不会被锁，仍建议先解锁",
                       isOn: binding(app, \.freezeWrites))
 
             bigButton(title: "清理并启动", icon: "play.circle.fill",
@@ -512,11 +512,11 @@ struct AppsPage: View {
         guard let action = confirmAction else { return "" }
         switch action {
         case .clearAndLaunch(let app):
-            return "清理会先备份再删除 \(app.displayName) 的定位缓存文件（不动登录态），然后打开它重新获取最新定位，写好缓存后本 App 在后台自动锁定，不用切回来。若它正开着，先划掉它再清理效果最好。"
+            return "清理会先备份再删除 \(app.displayName) 的定位缓存文件，然后打开它重新获取最新定位，写好缓存后本 App 在后台自动锁定，不用切回来。登录态、Cookie、会话文件不会被删也不会被锁。若它正开着，先划掉它再清理效果最好。"
         case .lock(let app):
             return "确认 \(app.displayName) 已重新获取到想要的定位后，现在会把它的定位缓存快照锁定存档，不用重启。"
         case .unlock(let app):
-            return "会解除 \(app.displayName) 的只读锁定并删除锁定快照，之后它可以自由重新获取定位。"
+            return "会解除 \(app.displayName) 容器内所有文件的只读/不可变锁定（含登录态文件）并删除锁定快照。掉登录、提示无法连接网络时，先点这个。"
         case .restore(let app):
             return "会把 \(app.displayName) 的定位缓存还原到上次清理前。"
         }

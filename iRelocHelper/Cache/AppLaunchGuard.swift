@@ -358,9 +358,15 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
            FileManager.default.fileExists(
                atPath: snapshotDir.appendingPathComponent("manifest.json").path),
            let snapshotManifest = try? cleaner.loadManifest(from: snapshotDir) {
-            try cleaner.restore(manifest: snapshotManifest)
-            restored = snapshotManifest.entries.count
-            lockedPaths = snapshotManifest.entries.map(\.relativePath)
+            // 放回锁定快照必须跳过登录态/会话类文件：旧版本拍下的快照
+            // 里混着 Cookie/会话文件，放回去会覆盖当前登录态导致掉登录
+            try cleaner.restore(manifest: snapshotManifest, skipProtected: true)
+            let safePaths = snapshotManifest.entries
+                .map(\.relativePath)
+                .filter { !CacheCleaner.isProtectedPath(
+                    $0, fragments: cleaner.protectedPathFragments) }
+            restored = safePaths.count
+            lockedPaths = safePaths
         }
 
         var frozen = 0
@@ -397,6 +403,8 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
     }
 
     /// 解锁：解除只读、删除锁定快照，恢复可自由重新获取定位。
+    /// 0.3.13 起同时扫全容器解除所有 uchg / 只读标志——旧版本可能
+    /// 把登录态文件也锁了，只按候选名单解锁会漏掉它们。
     func performUnlock(_ app: GuardedApp) throws -> Int {
         defer { provider.releaseActive() }
         cleaner.contentScanEnabled = true
@@ -409,6 +417,8 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
             handled = try cleaner.unlockFiles(
                 relativePaths: paths, for: app.targetApp)
         }
+        // 兜底：全容器解除只读/不可变，覆盖名单外的误锁文件
+        handled = max(handled, (try? cleaner.unlockEverything(for: app.targetApp)) ?? 0)
         try? FileManager.default.removeItem(
             at: snapshotDirectory(for: app.bundleID))
         return handled
@@ -544,7 +554,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
                     $0.lockedRelativePaths = []
                 }
             }
-            return "已解锁 \(app.displayName)（处理 \(handled) 个文件，锁定快照已删除）。下次清理并启动会重新获取定位。"
+            return "已解锁 \(app.displayName)（处理 \(handled) 个文件，含登录态文件的只读锁，锁定快照已删除）。下次清理并启动会重新获取定位。"
         }
     }
 

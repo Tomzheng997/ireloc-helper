@@ -44,3 +44,21 @@
 - 本工程以 GPL-3.0-or-later 管理
 
 研究依据见上级目录 `research-exploit.md`、`research-ireloc-intents.md`。
+
+## 0.3.13 安全性收紧（掉登录/断网事故修复）
+
+0.3.12 在美团上实测清理 280 个文件后，目标 App 掉登录、地图页报
+"无法连接到网络"。原因与修复：
+
+- 关键词 `map` 之前是子串匹配，命中了美团日志框架的 `logan.mmap2`
+  等大量无关文件。现在弱关键词（map/geo/city/place/poi/nearby/
+  district/region）必须**整词**命中，强关键词（location/latitude/
+  longitude/gcj02/amap 等）才允许子串。
+- 新增受保护路径与受保护内容关键词：cookie / session / token / auth /
+  login / account / keychain / logan / crash / 统计 SDK 等一律不删、
+  不锁；内容里含会话标识的文件即使名字像定位缓存也整份跳过。
+- 搜索范围移除 `Library/HTTPStorages` 与 `Library/WebKit`（Cookie 与
+  网站数据所在目录）。
+- 放回锁定快照时跳过受保护条目，避免旧快照覆盖当前登录态。
+- 「解锁」现在会扫描整个容器解除所有只读/不可变标志，覆盖旧版本
+  误锁的登录态文件（急救入口）。

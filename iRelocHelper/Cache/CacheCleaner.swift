@@ -64,22 +64,45 @@ struct CacheCleaner {
     /// 单文件大小上限（字节）：超过的疑似文件不列入、不删，
     /// 防止把地图离线包之类的大文件当缓存误删。默认 64 MiB。
     var maxFileSize: Int64 = 64 * 1024 * 1024
-    /// 疑似定位缓存的路径关键词（小写匹配相对路径全串）。
-    /// 注意 "map" 是子串匹配，可能命中无关文件——这正是 dryRun
-    /// 先行、列表给用户确认的原因。
-    var keywords: [String] = [
-        "location", "map", "geo", "gps", "coord",
-        "city", "place", "poi", "amap", "baidu",
-        "lbs", "geocode", "nearby", "latitude", "longitude",
-        "district", "region",
+    /// 强关键词：允许子串匹配（足够独特，误伤概率低）。
+    var strongKeywords: [String] = [
+        "location", "latitude", "longitude", "geocode",
+        "gcj02", "wgs84", "amap", "baidu", "lbs", "coord", "gps",
     ]
-    /// 只在这些容器子目录里找，不全容器乱扫
+    /// 弱关键词：必须「整词」命中——把相对路径按非字母数字切开，
+    /// 某个片段与关键词完全相等才算。0.3.12 之前用的是子串匹配，
+    /// "map" 会命中美团日志框架的 logan.mmap2，一次清理误删 280 个
+    /// 文件并连带把登录态文件设成只读，导致目标 App 掉登录。
+    var keywords: [String] = [
+        "map", "geo", "city", "place", "poi",
+        "nearby", "district", "region",
+    ]
+    /// 永不触碰的路径片段（小写，任意路径分量包含即算）。
+    /// 登录态 / 会话 / Cookie / 崩溃日志 / 统计 SDK 一律不删、不锁。
+    /// 宁可漏清定位缓存，也绝不动账号数据。
+    var protectedPathFragments: [String] = [
+        "cookie", "cookies", "httpstorages", "websitedata",
+        "session", "token", "auth", "oauth", "login", "logon", "signin",
+        "account", "credential", "password", "passport", "keychain",
+        "uid", "userid", "refresh", "ticket", "csrf",
+        "logan", "mmap", "crash", "bugly", "sentry",
+        "statistic", "analytics", "tracker",
+    ]
+    /// 永不触碰的内容关键词（小写）。文件内容里出现任一项就整份跳过：
+    /// 这类文件即使名字带 location，也可能同时存着会话/账号标识。
+    var protectedContentKeywords: [String] = [
+        "session", "token", "cookie", "authorization", "accesstoken",
+        "refreshtoken", "passport", "csrf", "\"uid\"", "uid=",
+        "userid", "login", "logon",
+    ]
+    /// 只在这些容器子目录里找，不全容器乱扫。
+    /// 0.3.13 起移除 Library/HTTPStorages 与 Library/WebKit：这两个目录
+    /// 存的是 Cookie / 会话 / 网站数据，是掉登录与"无法连接到网络"的
+    /// 直接来源，定位缓存不值得拿账号态去换。
     var searchRoots: [String] = [
         "Library/Caches",
         "Library/Preferences",
         "Library/Application Support",
-        "Library/WebKit",
-        "Library/HTTPStorages",
         "Documents",
         "tmp",
     ]
@@ -198,9 +221,18 @@ struct CacheCleaner {
     /// 按备份清单把文件复制回原位置。原位置已有文件时先移除再还原
     /// （以备份为准）。manifest 路径越出容器、或备份副本缺失时抛错；
     /// 已还原的前几个文件不回滚，错误信息会指出卡在哪个文件。
-    func restore(manifest: BackupManifest) throws {
+    ///
+    /// - Parameter skipProtected: 为 true 时跳过命中受保护路径的条目。
+    ///   放回「锁定快照」必须传 true：0.3.12 之前拍下的快照里混着
+    ///   会话/Cookie 文件，放回去会用旧账号态覆盖当前登录态。
+    func restore(manifest: BackupManifest, skipProtected: Bool = false) throws {
         let container = URL(fileURLWithPath: manifest.containerPath, isDirectory: true)
         for entry in manifest.entries {
+            if skipProtected,
+               Self.isProtectedPath(entry.relativePath,
+                                    fragments: protectedPathFragments) {
+                continue
+            }
             let originalURL = URL(fileURLWithPath: entry.originalPath)
             let backupURL = URL(fileURLWithPath: entry.backupPath)
             try ensureInside(originalURL, container: container)
@@ -278,12 +310,17 @@ struct CacheCleaner {
     /// 文件不存在时先建空占位文件再锁定，目标 App 之后想在原路径
     /// 写新缓存会被系统拒绝。注意：个别 App 写缓存失败可能报错或
     /// 反复重试，这是「禁止改写」开关默认关的原因；随时可解锁还原。
+    /// 0.3.13 起：命中受保护路径（登录态/会话/Cookie/日志）一律不锁，
+    /// 也不再为受保护路径创建空占位文件——0.3.12 把美团的会话文件
+    /// 锁成只读，直接导致掉登录和"无法连接到网络"。
     /// 返回成功锁定的文件数。
     @discardableResult
     func lockFilesReadOnly(relativePaths: [String], for app: TargetApp) throws -> Int {
         let container = try validatedContainer(for: app)
         var locked = 0
         for relativePath in relativePaths {
+            if Self.isProtectedPath(relativePath,
+                                   fragments: protectedPathFragments) { continue }
             let url = container.appendingPathComponent(relativePath)
             guard isInside(url, container: container) else { continue }
             try? fileManager.createDirectory(
@@ -300,6 +337,54 @@ struct CacheCleaner {
             if chflags(url.path, 0x2) == 0 { locked += 1 }
         }
         return locked
+    }
+
+    /// 急救：解除目标 App 容器内**所有**文件的只读/不可变锁定，
+    /// 并删掉本 App 早前创建的空占位文件（0 字节且是我们建的）。
+    /// 不看关键词、不看候选名单，纯粹把 uchg / 0o444 恢复成可写。
+    /// 用途：旧版本误锁登录态导致掉登录、断网时一键恢复。
+    /// 返回处理过的文件数。
+    @discardableResult
+    func unlockEverything(for app: TargetApp) throws -> Int {
+        let container = try validatedContainer(for: app)
+        var handled = 0
+        let keys: [URLResourceKey] = [
+            .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+        ]
+        guard let enumerator = fileManager.enumerator(
+            at: container,
+            includingPropertiesForKeys: keys,
+            options: [.skipsPackageDescendants]
+        ) else { return 0 }
+
+        for case let url as URL in enumerator {
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            if values?.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard values?.isRegularFile == true else { continue }
+            let standardized = url.standardizedFileURL
+            guard isInside(standardized, container: container) else { continue }
+
+            var st = Darwin.stat()
+            guard Darwin.stat(standardized.path, &st) == 0 else { continue }
+            let immutable = (st.st_flags & UInt32(0x2)) != 0
+            let perms = (try? fileManager.attributesOfItem(
+                atPath: standardized.path)[.posixPermissions] as? NSNumber)?
+                .uint16Value ?? 0o644
+            let readOnly = (perms & 0o200) == 0
+            guard immutable || readOnly else { continue }
+
+            Self.unlockFile(atPath: standardized.path)
+            // 只删我们自己建的占位文件：0 字节且带 uchg（App 自己的
+            // 只读文件不会有不可变标志），避免误删 App 的正常空文件
+            if immutable, Int64(values?.fileSize ?? 0) == 0 {
+                try? fileManager.removeItem(at: standardized)
+            }
+            handled += 1
+        }
+        return handled
     }
 
     /// 解除只读/不可变锁定。空占位文件顺手删掉（恢复到无缓存状态），
@@ -359,7 +444,9 @@ struct CacheCleaner {
     ///   备份/删除语义对链接都容易出错，宁可漏清不可误删）；
     /// - 标准化后校验路径前缀，必须在容器内；
     /// - 单文件超过 maxFileSize 跳过；
-    /// - 相对路径（小写）须含 keywords 之一。
+    /// - 路径命中 protectedPathFragments 一律跳过（登录态/会话/日志）；
+    /// - 弱关键词必须整词命中，强关键词才允许子串；
+    /// - 内容扫描命中 protectedContentKeywords 一律跳过。
     private func candidateFiles(in container: URL) throws -> [Candidate] {
         var results: [Candidate] = []
         let keys: [URLResourceKey] = [
@@ -393,8 +480,20 @@ struct CacheCleaner {
                 let relativePath = String(
                     standardized.path.dropFirst(container.path.count + 1)
                 )
-                let lowered = relativePath.lowercased()
-                if let hit = keywords.first(where: { lowered.contains($0) }) {
+                // 账号/会话/日志类路径：无论名字多像定位缓存，一律不碰
+                if Self.isProtectedPath(relativePath,
+                                       fragments: protectedPathFragments) {
+                    continue
+                }
+                if let hit = Self.nameMatch(relativePath,
+                                           strong: strongKeywords,
+                                           weak: keywords) {
+                    // 名字命中也要过一遍内容保护：定位缓存里常混着会话标识
+                    if size <= maxContentScanSize,
+                       Self.contentContains(standardized,
+                                            keywords: protectedContentKeywords) != nil {
+                        continue
+                    }
                     results.append(Candidate(
                         url: standardized,
                         relativePath: relativePath,
@@ -406,6 +505,11 @@ struct CacheCleaner {
                 guard contentScanEnabled, size <= maxContentScanSize,
                       let keyword = contentMatch(at: standardized)
                 else { continue }
+                // 内容扫描风险最高：命中登录态关键词就整份放弃
+                if Self.contentContains(standardized,
+                                       keywords: protectedContentKeywords) != nil {
+                    continue
+                }
                 results.append(Candidate(
                     url: standardized,
                     relativePath: relativePath,
@@ -417,22 +521,47 @@ struct CacheCleaner {
         return results
     }
 
-    /// 读文件内容找定位关键词（ASCII 不分大小写，中文按 UTF-8）。
-    /// 数据库/plist/JSON 里的键名多为明文，这样能抓到文件名
-    /// 看不出、内容里存了经纬度/城市的文件。读不到就跳过。
-    private func contentMatch(at url: URL) -> String? {
+    /// 路径保护：相对路径小写后任意片段包含受保护词即算。
+    static func isProtectedPath(_ relativePath: String,
+                               fragments: [String]) -> Bool {
+        let lowered = relativePath.lowercased()
+        return fragments.contains { lowered.contains($0) }
+    }
+
+    /// 文件名匹配：强关键词子串命中，弱关键词必须整词命中。
+    /// 整词判定 = 把路径按非字母数字切开，某个片段与关键词完全相等。
+    /// 这样 "map" 不会再命中 logan.mmap2 / bitmap / roadmap 之类。
+    static func nameMatch(_ relativePath: String,
+                          strong: [String],
+                          weak: [String]) -> String? {
+        let lowered = relativePath.lowercased()
+        if let hit = strong.first(where: { lowered.contains($0) }) { return hit }
+        let tokens = lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        let tokenSet = Set(tokens.map(String.init))
+        return weak.first { tokenSet.contains($0) }
+    }
+
+    /// 通用内容关键词查找（ASCII 不分大小写，中文按 UTF-8）。
+    static func contentContains(_ url: URL, keywords: [String]) -> String? {
         guard let data = try? Data(contentsOf: url), !data.isEmpty
         else { return nil }
         let lowered = Data(data.map { byte in
             (byte >= 65 && byte <= 90) ? byte + 32 : byte
         })
-        for keyword in contentKeywords {
+        for keyword in keywords {
             let needle = Data(keyword.lowercased().utf8)
             if lowered.range(of: needle) != nil {
                 return keyword
             }
         }
         return nil
+    }
+
+    /// 读文件内容找定位关键词（ASCII 不分大小写，中文按 UTF-8）。
+    /// 数据库/plist/JSON 里的键名多为明文，这样能抓到文件名
+    /// 看不出、内容里存了经纬度/城市的文件。读不到就跳过。
+    private func contentMatch(at url: URL) -> String? {
+        Self.contentContains(url, keywords: contentKeywords)
     }
 
     /// 标准化路径前缀校验：path 必须严格位于 container 之下
