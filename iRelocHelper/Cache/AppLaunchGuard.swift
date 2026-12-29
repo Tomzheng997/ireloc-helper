@@ -38,6 +38,9 @@ struct GuardedApp: Identifiable, Codable, Equatable {
     var freezeWrites: Bool = false
     /// 清理并启动、获取到最新定位后自动锁定缓存（不用划掉重开）
     var autoLockAfterClear: Bool = true
+    /// 连内容含定位信息的文件一起清（数据库/偏好值/WebKit 存储等，
+    /// 不只文件名带 location 的缓存）。风险更高，默认关，先预览。
+    var cleanContentMatched: Bool = false
     var lastClearedAt: Date?
     var lockedAt: Date?
     /// 最近一次清理的备份目录（可还原）
@@ -48,13 +51,14 @@ struct GuardedApp: Identifiable, Codable, Equatable {
     // 容错解码：以后加新字段，旧版本存的已选应用也不会丢。
     enum CodingKeys: String, CodingKey {
         case bundleID, displayName, clearOnLaunch, lockEnabled, freezeWrites
-        case autoLockAfterClear, lastClearedAt, lockedAt, lastBackupPath
+        case autoLockAfterClear, cleanContentMatched, lastClearedAt, lockedAt, lastBackupPath
         case lockedRelativePaths
     }
 
     init(bundleID: String, displayName: String,
          clearOnLaunch: Bool = true, lockEnabled: Bool = true,
          freezeWrites: Bool = false, autoLockAfterClear: Bool = true,
+         cleanContentMatched: Bool = false,
          lastClearedAt: Date? = nil, lockedAt: Date? = nil,
          lastBackupPath: String? = nil, lockedRelativePaths: [String] = []) {
         self.bundleID = bundleID
@@ -63,6 +67,7 @@ struct GuardedApp: Identifiable, Codable, Equatable {
         self.lockEnabled = lockEnabled
         self.freezeWrites = freezeWrites
         self.autoLockAfterClear = autoLockAfterClear
+        self.cleanContentMatched = cleanContentMatched
         self.lastClearedAt = lastClearedAt
         self.lockedAt = lockedAt
         self.lastBackupPath = lastBackupPath
@@ -78,6 +83,8 @@ struct GuardedApp: Identifiable, Codable, Equatable {
         freezeWrites = try c.decodeIfPresent(Bool.self, forKey: .freezeWrites) ?? false
         autoLockAfterClear = try c.decodeIfPresent(
             Bool.self, forKey: .autoLockAfterClear) ?? true
+        cleanContentMatched = try c.decodeIfPresent(
+            Bool.self, forKey: .cleanContentMatched) ?? false
         lastClearedAt = try c.decodeIfPresent(Date.self, forKey: .lastClearedAt)
         lockedAt = try c.decodeIfPresent(Date.self, forKey: .lockedAt)
         lastBackupPath = try c.decodeIfPresent(String.self, forKey: .lastBackupPath)
@@ -251,6 +258,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
     /// 快照放回去；若开启禁止改写，最后把相关文件设只读。
     func performClear(_ app: GuardedApp) throws -> ClearResult {
         defer { provider.releaseActive() }
+        cleaner.contentScanEnabled = app.cleanContentMatched
         let backupDir = backupDirectory(for: app.bundleID)
         let manifest = try cleaner.clean(for: app.targetApp, backupDirectory: backupDir)
 
@@ -286,6 +294,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
     func performLockSnapshot(_ app: GuardedApp,
                              freeze: Bool? = nil) throws -> Int {
         defer { provider.releaseActive() }
+        cleaner.contentScanEnabled = app.cleanContentMatched
         let snapshotDir = snapshotDirectory(for: app.bundleID)
         try? FileManager.default.removeItem(at: snapshotDir)
         let manifest = try cleaner.snapshot(
@@ -301,6 +310,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
     /// 解锁：解除只读、删除锁定快照，恢复可自由重新获取定位。
     func performUnlock(_ app: GuardedApp) throws -> Int {
         defer { provider.releaseActive() }
+        cleaner.contentScanEnabled = true
         var paths = app.lockedRelativePaths
         if let current = try? cleaner.dryRun(for: app.targetApp) {
             paths = Array(Set(paths + current))
@@ -326,7 +336,9 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
 
     func performPreview(_ app: GuardedApp) throws -> [String] {
         defer { provider.releaseActive() }
-        return try cleaner.dryRun(for: app.targetApp)
+        return try cleaner.dryRunDetailed(for: app.targetApp).map {
+            "\($0.relativePath)（\($0.reason)）"
+        }
     }
 
     // MARK: 界面异步封装

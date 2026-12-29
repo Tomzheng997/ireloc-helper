@@ -210,6 +210,9 @@ struct AppsPage: View {
             toggleRow(title: "获取最新定位后自动锁定",
                       subtitle: "后台自动锁，不用切回本 App",
                       isOn: binding(app, \.autoLockAfterClear))
+            toggleRow(title: "连内容含定位的文件一起清",
+                      subtitle: "数据库/偏好/WebKit 里存的经纬度城市，先预览再开",
+                      isOn: binding(app, \.cleanContentMatched))
             toggleRow(title: "禁止应用改写缓存",
                       subtitle: "只读锁定，个别应用可能报错",
                       isOn: binding(app, \.freezeWrites))

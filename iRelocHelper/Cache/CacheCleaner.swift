@@ -78,9 +78,25 @@ struct CacheCleaner {
         "Library/Caches",
         "Library/Preferences",
         "Library/Application Support",
+        "Library/WebKit",
+        "Library/HTTPStorages",
         "Documents",
         "tmp",
     ]
+    /// 内容扫描：定位信息不只在缓存目录、也不只在文件名带 location
+    /// 的文件里——数据库（SQLite/MMKV/Realm）、偏好 plist 的值、
+    /// WebKit 本地存储里都可能存经纬度/城市。开启后，文件名没命中
+    /// 但内容含定位关键词的文件也列入候选。风险比文件名匹配高
+    /// （可能连带账号数据），所以默认关、预览时强制开给用户看，
+    /// 清理时由每个应用的开关决定，照样先备份可还原。
+    var contentScanEnabled: Bool = false
+    var contentKeywords: [String] = [
+        "latitude", "longitude", "gcj02", "wgs84", "cityname",
+        "locationcity", "lbs_", "\"lat\"", "\"lng\"",
+        "经度", "纬度", "定位城市",
+    ]
+    /// 内容扫描单文件上限，太大的不读（防卡、防误伤离线地图包）
+    var maxContentScanSize: Int64 = 8 * 1024 * 1024
 
     private let fileManager = FileManager.default
 
@@ -95,6 +111,25 @@ struct CacheCleaner {
     func dryRun(for app: TargetApp) throws -> [String] {
         let container = try validatedContainer(for: app)
         return try candidateFiles(in: container).map(\.relativePath).sorted()
+    }
+
+    /// 带命中原因的预览：文件名匹配 / 内容含某定位关键词。
+    /// 预览时无论清理开关如何都做内容扫描，让用户看清全貌。
+    struct CandidateInfo {
+        var relativePath: String
+        var reason: String
+        var fileSize: Int64
+    }
+
+    func dryRunDetailed(for app: TargetApp) throws -> [CandidateInfo] {
+        var scanner = self
+        scanner.contentScanEnabled = true
+        let container = try scanner.validatedContainer(for: app)
+        return try scanner.candidateFiles(in: container)
+            .sorted { $0.relativePath < $1.relativePath }
+            .map { CandidateInfo(relativePath: $0.relativePath,
+                                 reason: $0.reason,
+                                 fileSize: $0.fileSize) }
     }
 
     // MARK: clean（先备份 + 写 manifest，再删除）
@@ -302,6 +337,7 @@ struct CacheCleaner {
         var url: URL
         var relativePath: String
         var fileSize: Int64
+        var reason: String
     }
 
     /// 经 provider 拿容器并校验存在；不存在抛 containerNotFound。
@@ -357,16 +393,45 @@ struct CacheCleaner {
                     standardized.path.dropFirst(container.path.count + 1)
                 )
                 let lowered = relativePath.lowercased()
-                guard keywords.contains(where: { lowered.contains($0) }) else { continue }
-
+                if let hit = keywords.first(where: { lowered.contains($0) }) {
+                    results.append(Candidate(
+                        url: standardized,
+                        relativePath: relativePath,
+                        fileSize: size,
+                        reason: "文件名含 \(hit)"
+                    ))
+                    continue
+                }
+                guard contentScanEnabled, size <= maxContentScanSize,
+                      let keyword = contentMatch(at: standardized)
+                else { continue }
                 results.append(Candidate(
                     url: standardized,
                     relativePath: relativePath,
-                    fileSize: size
+                    fileSize: size,
+                    reason: "内容含定位信息（\(keyword)）"
                 ))
             }
         }
         return results
+    }
+
+    /// 读文件内容找定位关键词（ASCII 不分大小写，中文按 UTF-8）。
+    /// 数据库/plist/JSON 里的键名多为明文，这样能抓到文件名
+    /// 看不出、内容里存了经纬度/城市的文件。读不到就跳过。
+    private func contentMatch(at url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url), !data.isEmpty
+        else { return nil }
+        let lowered = Data(data.map { byte in
+            (byte >= 65 && byte <= 90) ? byte + 32 : byte
+        })
+        for keyword in contentKeywords {
+            let needle = Data(keyword.lowercased().utf8)
+            if lowered.range(of: needle) != nil {
+                return keyword
+            }
+        }
+        return nil
     }
 
     /// 标准化路径前缀校验：path 必须严格位于 container 之下
