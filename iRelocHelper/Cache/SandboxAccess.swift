@@ -174,13 +174,29 @@ final class WorseQueryAccess: SandboxAccessProvider {
         // create_dir=true 只跳过 lstat 存在性检查：沙盒里 lstat 别的应用
         // 容器会被拒（-255），GestaltX 也恒传 true。路径来自 LS 数据库，
         // 不存在时后续操作会如实报错。
+        // 同类工具（WQ Files）的做法：worse_query 令牌发了也可能打不开
+        // 别的应用数据容器（27.x 上它只够到系统区/AppGroup），消费后
+        // 必须实测能打开；打不开就换 hotd0g 路线（Containers 在其范围内）。
         let handle = worse_query(path, effectiveAppGroup, altFlags, true)
-        guard handle > 0 else {
-            throw SandboxError.accessDenied(path: "\(path)（worse_query 错误码 \(handle)）")
+        if handle > 0, FileManager.default.fileExists(atPath: path) {
+            activeHandle = handle
+            activePath = path
+            return handle
         }
-        activeHandle = handle
-        activePath = path
-        return handle
+        if handle > 0 { worse_query_release(handle) }
+        onLog?("进容器：worse_query 令牌打不开 \((path as NSString).lastPathComponent)，改走 hotd0g")
+        let grant = hd_photos_grant(path) as NSDictionary
+        let hotHandle = (grant["handle"] as? NSNumber)?.int64Value ?? -1
+        if hotHandle > 0, FileManager.default.fileExists(atPath: path) {
+            onLog?("进容器：hotd0g 已打开 \((path as NSString).lastPathComponent)")
+            activeHandle = hotHandle
+            activePath = path
+            return hotHandle
+        }
+        if hotHandle > 0 { worse_query_release(hotHandle) }
+        let detail = (grant["error"] as? String) ?? "handle=\(hotHandle)"
+        throw SandboxError.accessDenied(
+            path: "\(path)（worse_query \(handle)，hotd0g \(detail)）")
     }
 
     func releaseActive() {

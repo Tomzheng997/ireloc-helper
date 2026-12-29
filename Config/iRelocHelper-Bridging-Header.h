@@ -6,3 +6,4 @@
 #include "worse_query.h"
 #include "pathleak.h"
 #include "ContainerList.h"
+#include "Hotd0gShim.h"
