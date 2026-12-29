@@ -31,8 +31,13 @@ targets:
     entitlements:
       path: Config/iRelocHelper.entitlements
       properties:
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
         com.apple.security.application-groups:
           - group.com.zailang.irelochelper
+    dependencies:
+      - target: PacketTunnel
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.zailang.irelochelper
@@ -41,3 +46,24 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: Config/iRelocHelper-Bridging-Header.h
         HEADER_SEARCH_PATHS: $(SRCROOT)/iRelocHelper/Cache/Escape
         CLANG_ENABLE_MODULES: YES
+
+  PacketTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: PacketTunnel
+    info:
+      path: Config/PacketTunnel-Info.plist
+    entitlements:
+      path: Config/PacketTunnel.entitlements
+      properties:
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
+        com.apple.security.application-groups:
+          - group.com.zailang.irelochelper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zailang.irelochelper.tunnel
+        INFOPLIST_FILE: Config/PacketTunnel-Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/PacketTunnel.entitlements
+        SKIP_INSTALL: YES

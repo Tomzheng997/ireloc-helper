@@ -5,6 +5,7 @@ import CoreLocation
 /// 一眼看清三件事：现在定位在哪、来源是什么标记、锁没锁上。
 struct ContentView: View {
     @EnvironmentObject private var monitor: LocationMonitor
+    @StateObject private var vpn = VPNManager()
 
     @State private var latitudeText = ""
     @State private var longitudeText = ""
@@ -19,6 +20,7 @@ struct ContentView: View {
                 currentLocationSection
                 targetInputSection
                 controlButtons
+                vpnSection
                 if let message = monitor.lastErrorMessage {
                     Text(message)
                         .font(.title3)
@@ -201,6 +203,37 @@ struct ContentView: View {
                 .cornerRadius(14)
                 .accessibilityLabel(title)
         }
+    }
+
+    // MARK: - VPN 拦截定位核验
+
+    private var vpnSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("VPN 拦截定位核验")
+                .font(.system(size: 30, weight: .bold))
+            Text(vpn.statusText)
+                .font(.title2)
+                .foregroundColor(vpn.isOn ? .green : .secondary)
+            Text("只拦截 gs-loc 定位核验域名防回弹，其他流量直连。已拦截 \(vpn.interceptCount) 次。")
+                .font(.title3)
+                .foregroundColor(.secondary)
+            bigButton(title: vpn.isOn ? "关闭 VPN 拦截" : "开启 VPN 拦截",
+                      icon: "shield.fill",
+                      color: vpn.isOn ? .red : .green) {
+                Task { await vpn.toggle() }
+            }
+            if let error = vpn.lastError {
+                Text(error)
+                    .font(.title3)
+                    .foregroundColor(.red)
+            }
+            ForEach(vpn.recentIntercepts, id: \.self) { line in
+                Text(line)
+                    .font(.title3)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .onAppear { vpn.refreshLog() }
     }
 
     // MARK: - 操作按钮
