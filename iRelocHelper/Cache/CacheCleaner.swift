@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 // MARK: - 定位缓存清理（dryRun 默认、先备份后删、可还原）
 //
@@ -69,12 +70,16 @@ struct CacheCleaner {
     var keywords: [String] = [
         "location", "map", "geo", "gps", "coord",
         "city", "place", "poi", "amap", "baidu",
+        "lbs", "geocode", "nearby", "latitude", "longitude",
+        "district", "region",
     ]
     /// 只在这些容器子目录里找，不全容器乱扫
     var searchRoots: [String] = [
         "Library/Caches",
         "Library/Preferences",
+        "Library/Application Support",
         "Documents",
+        "tmp",
     ]
 
     private let fileManager = FileManager.default
@@ -143,9 +148,11 @@ struct CacheCleaner {
         encoder.dateEncodingStrategy = .iso8601
         try encoder.encode(manifest).write(to: manifestURL, options: [.atomic])
 
-        // 3) 最后才删除原件（逐个再校验仍在容器内）
+        // 3) 最后才删除原件（逐个再校验仍在容器内）。
+        // 先解除可能存在的只读/不可变锁定，否则删不掉。
         for candidate in candidates {
             try ensureInside(candidate.url, container: container)
+            Self.unlockFile(atPath: candidate.url.path)
             try fileManager.removeItem(at: candidate.url)
         }
         return manifest
@@ -170,6 +177,7 @@ struct CacheCleaner {
                 withIntermediateDirectories: true
             )
             if fileManager.fileExists(atPath: originalURL.path) {
+                Self.unlockFile(atPath: originalURL.path)
                 try fileManager.removeItem(at: originalURL)
             }
             try fileManager.copyItem(at: backupURL, to: originalURL)
@@ -183,6 +191,109 @@ struct CacheCleaner {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(BackupManifest.self, from: data)
+    }
+
+    // MARK: snapshot（锁定当前定位缓存：只复制不删除）
+
+    /// 把当前疑似定位缓存复制一份到 `snapshotDirectory`（含 manifest），
+    /// 原件不动。用途：目标 App 重新获取定位并写好缓存、被用户划掉后，
+    /// 把这份缓存锁定存档；以后每次「清理并启动」先清旧缓存、再把
+    /// 这份锁定缓存放回去，目标 App 启动时看到的就是锁定位置的缓存。
+    @discardableResult
+    func snapshot(for app: TargetApp, snapshotDirectory: URL) throws -> BackupManifest {
+        let container = try validatedContainer(for: app)
+        let candidates = try candidateFiles(in: container)
+        let manifestURL = snapshotDirectory.appendingPathComponent("manifest.json")
+        if fileManager.fileExists(atPath: manifestURL.path) {
+            throw CacheCleanerError.backupAlreadyExists(path: manifestURL.path)
+        }
+        let filesRoot = snapshotDirectory.appendingPathComponent("files", isDirectory: true)
+        try fileManager.createDirectory(at: filesRoot, withIntermediateDirectories: true)
+        var entries: [BackupManifest.Entry] = []
+        for candidate in candidates {
+            let copyURL = filesRoot.appendingPathComponent(candidate.relativePath)
+            try fileManager.createDirectory(
+                at: copyURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try fileManager.copyItem(at: candidate.url, to: copyURL)
+            entries.append(BackupManifest.Entry(
+                relativePath: candidate.relativePath,
+                originalPath: candidate.url.path,
+                backupPath: copyURL.path,
+                fileSize: candidate.fileSize
+            ))
+        }
+        let manifest = BackupManifest(
+            bundleID: app.bundleID,
+            createdAt: Date(),
+            containerPath: container.path,
+            entries: entries
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(manifest).write(to: manifestURL, options: [.atomic])
+        return manifest
+    }
+
+    // MARK: 只读锁定 / 解锁（禁止目标 App 改写定位缓存）
+
+    /// 把相对路径对应的缓存文件设为只读 + 不可变（uchg）。
+    /// 文件不存在时先建空占位文件再锁定，目标 App 之后想在原路径
+    /// 写新缓存会被系统拒绝。注意：个别 App 写缓存失败可能报错或
+    /// 反复重试，这是「禁止改写」开关默认关的原因；随时可解锁还原。
+    /// 返回成功锁定的文件数。
+    @discardableResult
+    func lockFilesReadOnly(relativePaths: [String], for app: TargetApp) throws -> Int {
+        let container = try validatedContainer(for: app)
+        var locked = 0
+        for relativePath in relativePaths {
+            let url = container.appendingPathComponent(relativePath)
+            guard isInside(url, container: container) else { continue }
+            try? fileManager.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            if !fileManager.fileExists(atPath: url.path) {
+                fileManager.createFile(atPath: url.path, contents: Data())
+            }
+            try? fileManager.setAttributes(
+                [.posixPermissions: 0o444], ofItemAtPath: url.path
+            )
+            // UF_IMMUTABLE (uchg) = 0x2
+            if chflags(url.path, 0x2) == 0 { locked += 1 }
+        }
+        return locked
+    }
+
+    /// 解除只读/不可变锁定。空占位文件顺手删掉（恢复到无缓存状态），
+    /// 有内容的锁定缓存只解锁不删除。返回处理的文件数。
+    @discardableResult
+    func unlockFiles(relativePaths: [String], for app: TargetApp) throws -> Int {
+        let container = try validatedContainer(for: app)
+        var handled = 0
+        for relativePath in relativePaths {
+            let url = container.appendingPathComponent(relativePath)
+            guard isInside(url, container: container),
+                  fileManager.fileExists(atPath: url.path) else { continue }
+            Self.unlockFile(atPath: url.path)
+            let size = (try? fileManager.attributesOfItem(atPath: url.path)[.size]
+                as? NSNumber)?.int64Value ?? -1
+            if size == 0 {
+                try? fileManager.removeItem(at: url)
+            }
+            handled += 1
+        }
+        return handled
+    }
+
+    /// 单文件解锁：清不可变标志 + 恢复可写权限，失败静默（尽力而为）。
+    static func unlockFile(atPath path: String) {
+        _ = chflags(path, 0)
+        try? FileManager.default.setAttributes(
+            [.posixPermissions: 0o644], ofItemAtPath: path
+        )
     }
 
     // MARK: - 内部：容器校验与候选枚举

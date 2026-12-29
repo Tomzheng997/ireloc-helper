@@ -145,6 +145,94 @@ struct StopIRelocIntent: AppIntent {
     }
 }
 
+// MARK: - 指定应用定位缓存（清理 / 锁定）
+
+/// 清理指定应用的定位缓存（先备份后删；已锁定快照的应用会放回
+/// 锁定缓存）。可做成桌面快捷指令图标，或接在「打开 App」动作
+/// 前面，实现启动时清理。运行前请先把目标应用从后台划掉。
+struct ClearAppLocationCacheIntent: AppIntent {
+    static var title: LocalizedStringResource = "清理指定应用定位缓存"
+    static var description: IntentDescription = IntentDescription(
+        "备份并清除指定应用的定位缓存及相关信息，迫使它下次启动重新获取定位。已在本 App「应用」页锁定缓存的应用，清理后会放回锁定缓存。"
+    )
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "应用 bundle ID")
+    var bundleID: String
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("清理 \(\.$bundleID) 的定位缓存")
+    }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
+        let id = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else {
+            return .result(value: false, dialog: "请填写应用 bundle ID。")
+        }
+        let manager = AppLaunchGuard()
+        let app = manager.guarded.first { $0.bundleID == id }
+            ?? GuardedApp(bundleID: id,
+                          displayName: KnownApps.name(forBundleID: id) ?? id,
+                          lockEnabled: false)
+        do {
+            let result = try manager.performClear(app)
+            var dialog = "已清理 \(app.displayName) 的 \(result.deletedCount) 个定位缓存文件（已备份）。"
+            if result.restoredLockedCount > 0 {
+                dialog += "已放回锁定缓存，启动后看到的是锁定位置。"
+            } else {
+                dialog += "现在打开它会重新获取当前定位。"
+            }
+            return .result(value: true, dialog: IntentDialog(stringLiteral: dialog))
+        } catch {
+            return .result(
+                value: false,
+                dialog: IntentDialog(
+                    stringLiteral: "清理失败：\(error.localizedDescription)"))
+        }
+    }
+}
+
+/// 锁定指定应用当前的定位缓存快照。目标应用重新获取定位并被
+/// 划掉后运行；以后清理会放回这份锁定缓存。
+struct LockAppLocationCacheIntent: AppIntent {
+    static var title: LocalizedStringResource = "锁定指定应用定位缓存"
+    static var description: IntentDescription = IntentDescription(
+        "把指定应用当前的定位缓存快照锁定存档。以后用「清理指定应用定位缓存」时，会先清旧缓存再放回这份锁定缓存。"
+    )
+    static var openAppWhenRun: Bool = false
+
+    @Parameter(title: "应用 bundle ID")
+    var bundleID: String
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("锁定 \(\.$bundleID) 的定位缓存")
+    }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
+        let id = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else {
+            return .result(value: false, dialog: "请填写应用 bundle ID。")
+        }
+        let manager = AppLaunchGuard()
+        let app = manager.guarded.first { $0.bundleID == id }
+            ?? GuardedApp(bundleID: id,
+                          displayName: KnownApps.name(forBundleID: id) ?? id)
+        do {
+            let count = try manager.performLockSnapshot(app)
+            return .result(
+                value: count > 0,
+                dialog: IntentDialog(stringLiteral: count > 0
+                    ? "已锁定 \(app.displayName) 的定位缓存（\(count) 个文件）。"
+                    : "\(app.displayName) 当前没有可锁定的定位缓存文件。"))
+        } catch {
+            return .result(
+                value: false,
+                dialog: IntentDialog(
+                    stringLiteral: "锁定失败：\(error.localizedDescription)"))
+        }
+    }
+}
+
 // MARK: - Siri / 快捷指令短语
 
 struct IRelocHelperShortcuts: AppShortcutsProvider {
@@ -159,6 +247,14 @@ struct IRelocHelperShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "等待锁定",
             systemImageName: "location.fill"
+        )
+        AppShortcut(
+            intent: ClearAppLocationCacheIntent(),
+            phrases: [
+                "用 \(.applicationName) 清理应用定位缓存",
+            ],
+            shortTitle: "清理定位缓存",
+            systemImageName: "trash"
         )
         AppShortcut(
             intent: StopIRelocIntent(),

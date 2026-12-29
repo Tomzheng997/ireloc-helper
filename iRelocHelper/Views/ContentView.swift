@@ -8,6 +8,7 @@ struct ContentView: View {
     @EnvironmentObject private var monitor: LocationMonitor
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var vpn = VPNManager()
+    @StateObject private var appGuard = AppLaunchGuard()
 
     @State private var tab: Tab = .home
     @State private var latitudeText = ""
@@ -19,12 +20,14 @@ struct ContentView: View {
     enum Tab: String, CaseIterable {
         case home = "首页"
         case target = "目标"
+        case apps = "应用"
         case vpn = "拦截"
 
         var icon: String {
             switch self {
             case .home: return "house.fill"
             case .target: return "mappin.and.ellipse"
+            case .apps: return "square.grid.2x2.fill"
             case .vpn: return "shield.fill"
             }
         }
@@ -59,6 +62,7 @@ struct ContentView: View {
                     switch tab {
                     case .home: homePage
                     case .target: targetPage
+                    case .apps: AppsPage(manager: appGuard)
                     case .vpn: vpnPage
                     }
                     if let message = monitor.lastErrorMessage {
