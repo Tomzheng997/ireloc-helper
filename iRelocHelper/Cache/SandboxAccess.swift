@@ -243,7 +243,7 @@ final class WorseQueryAccess: SandboxAccessProvider {
         if let lsSummary { onLog?("枚举容器：\(lsSummary)，改读 LS 数据库") }
         // 快路二：LaunchServices 数据库文件（lsd 的 csstore）。
         var storeSummary: NSString?
-        if let storeMap = containerListFromLSStore(groupID, &storeSummary),
+        if let storeMap = containerListFromLSStore(effectiveAppGroup, &storeSummary),
            storeMap.count > 1 {
             if let storeSummary { onLog?("枚举容器：\(storeSummary)") }
             var apps: [TargetApp] = []
