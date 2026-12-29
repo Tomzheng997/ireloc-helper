@@ -337,7 +337,7 @@ containerListFromLSStore(NSString *group, NSString **summary) {
         if (summary) *summary = @"LaunchServices 数据库：没找到 csstore 文件";
         return nil;
     }
-    int64_t handle = worse_query(container, group, false, false);
+    int64_t handle = worse_query(container, group, false, true);
     if (handle < 0) {
         if (summary) {
             *summary = [NSString stringWithFormat:

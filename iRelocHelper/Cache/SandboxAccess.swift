@@ -171,7 +171,10 @@ final class WorseQueryAccess: SandboxAccessProvider {
         // iOS 26 上 AppGroup 父目录需要 alt_flags；27 起不用（上游 PoC 逻辑）
         let altFlags = path.contains("/var/mobile/Containers/Shared/AppGroup")
             && ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
-        let handle = worse_query(path, effectiveAppGroup, altFlags, false)
+        // create_dir=true 只跳过 lstat 存在性检查：沙盒里 lstat 别的应用
+        // 容器会被拒（-255），GestaltX 也恒传 true。路径来自 LS 数据库，
+        // 不存在时后续操作会如实报错。
+        let handle = worse_query(path, effectiveAppGroup, altFlags, true)
         guard handle > 0 else {
             throw SandboxError.accessDenied(path: "\(path)（worse_query 错误码 \(handle)）")
         }
