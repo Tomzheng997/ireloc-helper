@@ -1,0 +1,43 @@
+name: iRelocHelper
+options:
+  bundleIdPrefix: com.zailang
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  iRelocHelper:
+    type: application
+    platform: iOS
+    sources:
+      - path: iRelocHelper
+    info:
+      path: Config/Info.plist
+      properties:
+        CFBundleDisplayName: iReloc辅助
+        UILaunchStoryboardName: ""
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        NSLocationWhenInUseUsageDescription: 读取系统当前定位，判断 iReloc 虚拟定位是否锁定与回弹。
+        NSLocationAlwaysAndWhenInUseUsageDescription: 后台跟进虚拟定位锁定状态与回弹报警。
+        UIBackgroundModes:
+          - location
+        LSApplicationQueriesSchemes:
+          - ireloc
+    entitlements:
+      path: Config/iRelocHelper.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.zailang.irelochelper
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zailang.irelochelper
+        INFOPLIST_FILE: Config/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/iRelocHelper.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Config/iRelocHelper-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/iRelocHelper/Cache/Escape
+        CLANG_ENABLE_MODULES: YES

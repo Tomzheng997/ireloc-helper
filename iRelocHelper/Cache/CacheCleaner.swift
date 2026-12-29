@@ -1,0 +1,274 @@
+import Foundation
+
+// MARK: - 定位缓存清理（dryRun 默认、先备份后删、可还原）
+//
+// 用途：iReloc 虚拟定位联动前，清掉目标 App 缓存的真实定位/城市，
+// 避免它拿旧缓存盖过模拟坐标（见 research-exploit.md 与联动设计）。
+//
+// 重要前提：
+// - 目标 App 必须先被用户划掉关闭再清理。非越狱无法强杀别的 App；
+//   目标 App 若还在运行，退出时可能把内存里的旧缓存写回，清理白做。
+// - 本模块只删“疑似定位缓存文件”（按路径关键词匹配），不改文件内容、
+//   不动账号/登录态类文件。匹配是启发式的，dryRun 列表应先给用户看。
+// - 清理改不了定位来源标识（外设产生标记由 locationd 盖章），
+//   也管不了 IP / Wi-Fi / 服务器账号历史等旁证；本模块只做缓存卫生。
+
+/// 一次清理的备份清单，写入备份目录的 manifest.json，可据此还原。
+struct BackupManifest: Codable, Equatable {
+    struct Entry: Codable, Equatable {
+        /// 相对目标 App 容器根目录的路径
+        var relativePath: String
+        /// 删除前的原始绝对路径
+        var originalPath: String
+        /// 备份副本的绝对路径
+        var backupPath: String
+        /// 文件大小（字节）
+        var fileSize: Int64
+    }
+
+    /// 目标 App 的 bundle ID
+    var bundleID: String
+    /// 清理（备份）时间
+    var createdAt: Date
+    /// 目标 App 数据容器根目录（还原时校验原路径必须在此之下）
+    var containerPath: String
+    var entries: [Entry]
+}
+
+enum CacheCleanerError: Error, LocalizedError {
+    /// 备份目录已有 manifest.json，拒绝覆盖既有备份
+    case backupAlreadyExists(path: String)
+    /// manifest 里的路径越出容器范围，拒绝还原（防篡改/误操作）
+    case pathOutsideContainer(path: String)
+    /// 备份副本不存在，无法还原
+    case backupMissing(path: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .backupAlreadyExists(let path):
+            return "备份目录已有清单，拒绝覆盖：\(path)"
+        case .pathOutsideContainer(let path):
+            return "路径不在目标容器内，拒绝操作：\(path)"
+        case .backupMissing(let path):
+            return "备份文件不存在，无法还原：\(path)"
+        }
+    }
+}
+
+/// 定位缓存清理器。只依赖 SandboxAccessProvider 拿容器路径，
+/// 逃逸层未接入时 provider 会抛 notImplemented，本模块随之报错，
+/// 不会误报“清理成功”。
+struct CacheCleaner {
+    let provider: SandboxAccessProvider
+    /// 单文件大小上限（字节）：超过的疑似文件不列入、不删，
+    /// 防止把地图离线包之类的大文件当缓存误删。默认 64 MiB。
+    var maxFileSize: Int64 = 64 * 1024 * 1024
+    /// 疑似定位缓存的路径关键词（小写匹配相对路径全串）。
+    /// 注意 "map" 是子串匹配，可能命中无关文件——这正是 dryRun
+    /// 先行、列表给用户确认的原因。
+    var keywords: [String] = [
+        "location", "map", "geo", "gps", "coord",
+        "city", "place", "poi", "amap", "baidu",
+    ]
+    /// 只在这些容器子目录里找，不全容器乱扫
+    var searchRoots: [String] = [
+        "Library/Caches",
+        "Library/Preferences",
+        "Documents",
+    ]
+
+    private let fileManager = FileManager.default
+
+    init(provider: SandboxAccessProvider) {
+        self.provider = provider
+    }
+
+    // MARK: dryRun（默认路径：只列不删）
+
+    /// 列出目标 App 容器内疑似定位缓存文件的相对路径（排序后返回）。
+    /// 不删除任何东西。UI 默认先走这里，把列表给用户确认后再 clean。
+    func dryRun(for app: TargetApp) throws -> [String] {
+        let container = try validatedContainer(for: app)
+        return try candidateFiles(in: container).map(\.relativePath).sorted()
+    }
+
+    // MARK: clean（先备份 + 写 manifest，再删除）
+
+    /// 清理疑似定位缓存：先把待删文件逐个复制到 `backupDirectory`
+    /// （保持相对路径，放在其 `files/` 子目录下），写 manifest.json，
+    /// 全部备份成功后才开始删除。任一备份失败即抛错、一个都不删。
+    ///
+    /// - Parameter backupDirectory: 本次清理专属的备份目录（不存在会创建；
+    ///   已有 manifest.json 则拒绝覆盖）。调用方应为每次清理传新目录，
+    ///   如本 App 容器内 `Backups/<bundleID>-<时间戳>/`。
+    /// - Returns: 备份清单；无待删文件时 entries 为空、仍写 manifest。
+    @discardableResult
+    func clean(for app: TargetApp, backupDirectory: URL) throws -> BackupManifest {
+        let container = try validatedContainer(for: app)
+        let candidates = try candidateFiles(in: container)
+
+        let manifestURL = backupDirectory.appendingPathComponent("manifest.json")
+        if fileManager.fileExists(atPath: manifestURL.path) {
+            throw CacheCleanerError.backupAlreadyExists(path: manifestURL.path)
+        }
+        let filesRoot = backupDirectory.appendingPathComponent("files", isDirectory: true)
+        try fileManager.createDirectory(at: filesRoot, withIntermediateDirectories: true)
+
+        // 1) 先全部备份
+        var entries: [BackupManifest.Entry] = []
+        for candidate in candidates {
+            let backupURL = filesRoot.appendingPathComponent(candidate.relativePath)
+            try fileManager.createDirectory(
+                at: backupURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try fileManager.copyItem(at: candidate.url, to: backupURL)
+            entries.append(BackupManifest.Entry(
+                relativePath: candidate.relativePath,
+                originalPath: candidate.url.path,
+                backupPath: backupURL.path,
+                fileSize: candidate.fileSize
+            ))
+        }
+
+        // 2) 写 manifest（删之前落盘，中途崩溃也能按清单还原）
+        let manifest = BackupManifest(
+            bundleID: app.bundleID,
+            createdAt: Date(),
+            containerPath: container.path,
+            entries: entries
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(manifest).write(to: manifestURL, options: [.atomic])
+
+        // 3) 最后才删除原件（逐个再校验仍在容器内）
+        for candidate in candidates {
+            try ensureInside(candidate.url, container: container)
+            try fileManager.removeItem(at: candidate.url)
+        }
+        return manifest
+    }
+
+    // MARK: restore（按 manifest 还原）
+
+    /// 按备份清单把文件复制回原位置。原位置已有文件时先移除再还原
+    /// （以备份为准）。manifest 路径越出容器、或备份副本缺失时抛错；
+    /// 已还原的前几个文件不回滚，错误信息会指出卡在哪个文件。
+    func restore(manifest: BackupManifest) throws {
+        let container = URL(fileURLWithPath: manifest.containerPath, isDirectory: true)
+        for entry in manifest.entries {
+            let originalURL = URL(fileURLWithPath: entry.originalPath)
+            let backupURL = URL(fileURLWithPath: entry.backupPath)
+            try ensureInside(originalURL, container: container)
+            guard fileManager.fileExists(atPath: backupURL.path) else {
+                throw CacheCleanerError.backupMissing(path: entry.backupPath)
+            }
+            try fileManager.createDirectory(
+                at: originalURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            if fileManager.fileExists(atPath: originalURL.path) {
+                try fileManager.removeItem(at: originalURL)
+            }
+            try fileManager.copyItem(at: backupURL, to: originalURL)
+        }
+    }
+
+    /// 从备份目录读回 manifest.json（还原入口的便捷封装）
+    func loadManifest(from backupDirectory: URL) throws -> BackupManifest {
+        let manifestURL = backupDirectory.appendingPathComponent("manifest.json")
+        let data = try Data(contentsOf: manifestURL)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(BackupManifest.self, from: data)
+    }
+
+    // MARK: - 内部：容器校验与候选枚举
+
+    private struct Candidate {
+        var url: URL
+        var relativePath: String
+        var fileSize: Int64
+    }
+
+    /// 经 provider 拿容器并校验存在；不存在抛 containerNotFound。
+    /// provider 未接入时这里直接抛 notImplemented，清理不会假成功。
+    private func validatedContainer(for app: TargetApp) throws -> URL {
+        let container = try provider.containerURL(forBundleID: app.bundleID)
+            .standardizedFileURL
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: container.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            throw SandboxError.containerNotFound(bundleID: app.bundleID)
+        }
+        return container
+    }
+
+    /// 递归枚举 searchRoots，挑出疑似定位缓存文件。安全护栏：
+    /// - 只收普通文件；符号链接一律跳过（不止指向容器外者——
+    ///   备份/删除语义对链接都容易出错，宁可漏清不可误删）；
+    /// - 标准化后校验路径前缀，必须在容器内；
+    /// - 单文件超过 maxFileSize 跳过；
+    /// - 相对路径（小写）须含 keywords 之一。
+    private func candidateFiles(in container: URL) throws -> [Candidate] {
+        var results: [Candidate] = []
+        let keys: [URLResourceKey] = [
+            .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey,
+        ]
+
+        for root in searchRoots {
+            let rootURL = container.appendingPathComponent(root, isDirectory: true)
+            guard fileManager.fileExists(atPath: rootURL.path) else { continue }
+            guard let enumerator = fileManager.enumerator(
+                at: rootURL,
+                includingPropertiesForKeys: keys,
+                options: [.skipsPackageDescendants]
+            ) else { continue }
+
+            for case let url as URL in enumerator {
+                let values = try? url.resourceValues(forKeys: Set(keys))
+                if values?.isSymbolicLink == true {
+                    // 不跟随、不处理符号链接（目录链接也不下降）
+                    enumerator.skipDescendants()
+                    continue
+                }
+                guard values?.isRegularFile == true else { continue }
+
+                let standardized = url.standardizedFileURL
+                guard isInside(standardized, container: container) else { continue }
+
+                let size = Int64(values?.fileSize ?? 0)
+                guard size <= maxFileSize else { continue }
+
+                let relativePath = String(
+                    standardized.path.dropFirst(container.path.count + 1)
+                )
+                let lowered = relativePath.lowercased()
+                guard keywords.contains(where: { lowered.contains($0) }) else { continue }
+
+                results.append(Candidate(
+                    url: standardized,
+                    relativePath: relativePath,
+                    fileSize: size
+                ))
+            }
+        }
+        return results
+    }
+
+    /// 标准化路径前缀校验：path 必须严格位于 container 之下
+    /// （container 本身不算“内”，防止把容器根当文件删）。
+    private func isInside(_ url: URL, container: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        let prefix = container.standardizedFileURL.path + "/"
+        return path.hasPrefix(prefix)
+    }
+
+    private func ensureInside(_ url: URL, container: URL) throws {
+        guard isInside(url, container: container) else {
+            throw CacheCleanerError.pathOutsideContainer(path: url.path)
+        }
+    }
+}

@@ -1,0 +1,216 @@
+import Foundation
+import CoreLocation
+import Combine
+
+/// 系统定位监测器。
+///
+/// 辅助 App 自己订阅 CoreLocation，读到的就是 locationd 下发给所有 App 的
+/// 同一份坐标（目标 App 看到的也是这一份）。iReloc 没有状态查询接口，
+/// 是否锁定只能靠这里自查：与目标距离 < 25m 且带「外设产生」标记。
+///
+/// 权限：初版只申请「使用期间」定位，前台仪表盘足够用。
+/// 「始终」权限 + 后台定位 + 画中画保活放到第二版再验证，
+/// Info.plist 里已预留 NSLocationAlwaysAndWhenInUseUsageDescription 与
+/// location 后台模式，届时把 requestWhenInUseAuthorization 换成
+/// requestAlwaysAuthorization 并打开 allowsBackgroundLocationUpdates。
+final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelegate {
+
+    /// 最近一次系统定位读数；还没有读数时为 nil。
+    @Published private(set) var reading: LocationReading?
+    /// 当前锁定判定。
+    @Published private(set) var lockState: LockState = .unknown
+    /// 当前目标坐标；nil 表示只显示当前定位、不判锁定。
+    @Published private(set) var target: TargetCoordinate?
+    /// 定位授权状态，供界面提示用户去设置里开权限。
+    @Published private(set) var authorizationStatus: CLAuthorizationStatus
+    /// 是否正在监测。
+    @Published private(set) var isMonitoring: Bool = false
+    /// 最近一次定位错误的人话描述；无错误时为 nil。
+    @Published private(set) var lastErrorMessage: String?
+
+    /// 锁定阈值（米）：与 iReloc 路线锁定用的 25m 一致。
+    static let lockDistanceThreshold: CLLocationDistance = 25
+    /// 回弹阈值（米）：曾锁定后偏离到这个距离以外判定回弹。
+    static let reboundDistanceThreshold: CLLocationDistance = 100
+
+    private let manager = CLLocationManager()
+    /// 本目标下是否曾经锁定过；回弹判定以此为前提，换目标时清零。
+    private var hasLockedOnce = false
+
+    override init() {
+        authorizationStatus = manager.authorizationStatus
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.activityType = .otherNavigation
+        // 监测期间不要让系统自动暂停更新，否则回弹检测会断档。
+        manager.pausesLocationUpdatesAutomatically = false
+    }
+
+    // MARK: - 启停
+
+    /// 开始监测。未决定权限时先申请「使用期间」授权；
+    /// 用户在弹窗里同意后，locationManagerDidChangeAuthorization 会补启动。
+    func start() {
+        isMonitoring = true
+        lastErrorMessage = nil
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+            // 先挂上更新请求，用户同意后系统会直接开始下发。
+            manager.startUpdatingLocation()
+        case .authorizedWhenInUse, .authorizedAlways:
+            manager.startUpdatingLocation()
+        case .denied, .restricted:
+            lastErrorMessage = "定位权限未开启，请到系统设置里允许本 App 使用定位。"
+        @unknown default:
+            manager.startUpdatingLocation()
+        }
+        authorizationStatus = manager.authorizationStatus
+    }
+
+    /// 停止监测。保留最后读数与锁定状态，界面仍可回看。
+    func stop() {
+        isMonitoring = false
+        manager.stopUpdatingLocation()
+    }
+
+    // MARK: - 目标
+
+    /// 设置（或清除）目标坐标，并立即用最近一次读数重新判定。
+    /// 换目标后「曾锁定」记忆清零，避免旧目标的锁定误报新目标回弹。
+    func setTarget(_ newTarget: TargetCoordinate?) {
+        // GCJ-02 目标先逆纠偏到 WGS-84 再判距离（系统读数是 WGS-84）
+        target = newTarget?.normalizedToWGS84
+        hasLockedOnce = false
+        if let reading {
+            lockState = evaluate(reading)
+        } else {
+            lockState = newTarget == nil ? .unknown : .waiting
+        }
+    }
+
+    /// 当前读数与目标的距离（米）；缺读数或缺目标时为 nil。
+    var distanceToTarget: CLLocationDistance? {
+        guard let reading, let target else { return nil }
+        return Self.distance(from: reading.coordinate, to: target.clCoordinate)
+    }
+
+    // MARK: - 等待锁定
+
+    /// 轮询等待锁定，超时或被取消返回 false。
+    /// 供快捷指令联动用：启动 iReloc 后等这里返回 true 再打开目标 App。
+    /// 若尚未开始监测，会自动 start()。
+    func waitForLock(timeout: TimeInterval = 30) async -> Bool {
+        if !isMonitoring {
+            start()
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if Task.isCancelled { return false }
+            if case .locked = lockState { return true }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        if case .locked = lockState { return true }
+        return false
+    }
+
+    // MARK: - 锁定判定
+
+    /// 纯判定逻辑，输入一次读数输出锁定状态。
+    /// 规则：
+    /// - 软件模拟标记优先报 simulatedBySoftware（那不是 iReloc 路线）；
+    /// - 无目标报 noTarget；
+    /// - 距离 < 25m 且外设标记为真 → locked；
+    /// - 曾锁定后距离 >= 100m 或外设标记消失 → rebounded；
+    /// - 其余（还没锁上、或锁定后小幅漂移 25~100m 且标记还在）→ waiting。
+    private func evaluate(_ reading: LocationReading) -> LockState {
+        if reading.isSimulatedBySoftware {
+            return .simulatedBySoftware
+        }
+        guard let target else {
+            return .noTarget
+        }
+        let distance = Self.distance(from: reading.coordinate, to: target.clCoordinate)
+        if distance < Self.lockDistanceThreshold && reading.isProducedByAccessory {
+            hasLockedOnce = true
+            return .locked(distance: distance)
+        }
+        if hasLockedOnce
+            && (distance >= Self.reboundDistanceThreshold || !reading.isProducedByAccessory) {
+            return .rebounded(distance: distance)
+        }
+        return .waiting
+    }
+
+    private static func distance(from a: CLLocationCoordinate2D,
+                                 to b: CLLocationCoordinate2D) -> CLLocationDistance {
+        CLLocation(latitude: a.latitude, longitude: a.longitude)
+            .distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
+    }
+
+    // MARK: - CLLocationManagerDelegate
+
+    func locationManager(_ manager: CLLocationManager,
+                         didUpdateLocations locations: [CLLocation]) {
+        guard let location = locations.last,
+              location.horizontalAccuracy >= 0 else { return }
+        // sourceInformation 是 iOS 15+ 的可选属性：
+        // isProducedByAccessory = 外设产生（iReloc 虚拟外设的特征），
+        // isSimulatedBySoftware = 软件模拟（爱思等工具的特征）。
+        // 系统没给来源信息时按真实定位处理（两个标记都为 false）。
+        let newReading = LocationReading(
+            coordinate: location.coordinate,
+            horizontalAccuracy: location.horizontalAccuracy,
+            timestamp: location.timestamp,
+            isProducedByAccessory: location.sourceInformation?.isProducedByAccessory ?? false,
+            isSimulatedBySoftware: location.sourceInformation?.isSimulatedBySoftware ?? false
+        )
+        applyOnMain {
+            self.reading = newReading
+            self.lastErrorMessage = nil
+            self.lockState = self.evaluate(newReading)
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager,
+                         didFailWithError error: Error) {
+        let message: String
+        if let clError = error as? CLError, clError.code == .denied {
+            message = "定位权限被拒绝，请到系统设置里允许本 App 使用定位。"
+        } else {
+            message = "定位暂时不可用：\(error.localizedDescription)"
+        }
+        applyOnMain {
+            self.lastErrorMessage = message
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        applyOnMain {
+            self.authorizationStatus = status
+            switch status {
+            case .authorizedWhenInUse, .authorizedAlways:
+                if self.isMonitoring {
+                    manager.startUpdatingLocation()
+                }
+            case .denied, .restricted:
+                self.lastErrorMessage = "定位权限未开启，请到系统设置里允许本 App 使用定位。"
+            default:
+                break
+            }
+        }
+    }
+
+    /// @Published 属性只在主线程改。CLLocationManager 的回调
+    /// 一般就在创建它的 runloop（主线程）上，这里做一层保险。
+    private func applyOnMain(_ work: @escaping () -> Void) {
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+}

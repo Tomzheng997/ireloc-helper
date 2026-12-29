@@ -1,0 +1,284 @@
+import Foundation
+
+// MARK: - 沙盒访问层（worse_query 已接入，hotd0g 兜底占位）
+//
+// 背景（核实见 ~/workspace/ireloc-helper/research-exploit.md，2026-12-29）：
+// - 目标设备 iPhone 16 Pro / iOS 27.3 beta 1。双路线：worse_query 优先
+//   （27.3 beta 1 默认路线，27.3 beta 2 已修复），hotd0g 兜底
+//   （worse_query 被封的版本仍可用）。
+// - 本文件只定义接口与占位实现，不粘贴任何漏洞利用原语代码。
+//   CacheCleaner 只依赖 SandboxAccessProvider 协议，逃逸层接入时
+//   替换占位实现即可，上层清理/备份/还原逻辑不用改。
+// - 许可：worse_query、hotd0g、WQ Files、Facet 均为 GPL 系
+//   （GPL-3.0-or-later）。接入其代码后，本 App 以 GPL-3.0-or-later
+//   管理源码；与 AGPL-3.0 的 iReloc 是两个独立 App、经快捷指令/URL
+//   联动，不合并代码，无许可冲突。
+// - Entitlements：只声明 1 个 App Group
+//   （group.com.zailang.irelochelper，worse_query 必需；AltStore 免费
+//   签名会在 IPA 已声明时自动创建，组 ID 可能被追加 team ID 后缀并
+//   写入 Info.plist 的 ALTAppGroups）。
+//   不要声明 Siri entitlement（com.apple.developer.siri）：hotd0g 不需要
+//   它，网上“需要”的说法已被 WQ Files / Facet 实测证伪；声明了反而
+//   要求免费 profile 给不了的授权，会导致签名被剥/失败。
+// - 免费签名硬约束：provisioning profile 7 天过期，每设备最多 3 个
+//   自签 App。AltStore + iReloc + 本辅助 App 正好占满 3 个名额；
+//   开发调试期如需装 WQ Files 对照，先 deactivate 一个非必需 App。
+
+/// 沙盒访问错误
+enum SandboxError: Error, LocalizedError, Equatable {
+    /// 该路线的逃逸原语尚未接入（占位实现统一抛此错）
+    case notImplemented(route: String)
+    /// 找不到目标 App 的数据容器（bundle ID 未装/枚举未命中）
+    case containerNotFound(bundleID: String)
+    /// 拿到路径但无权访问（token 失效、root 拥有的文件、系统拒绝等）
+    case accessDenied(path: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notImplemented(let route):
+            return "沙盒访问路线 \(route) 尚未接入（接口占位）"
+        case .containerNotFound(let bundleID):
+            return "找不到 \(bundleID) 的数据容器"
+        case .accessDenied(let path):
+            return "无权访问：\(path)"
+        }
+    }
+}
+
+/// 沙盒访问提供者：负责“够到别的 App 容器”这一件事。
+///
+/// 实现约定（接入逃逸原语时遵守）：
+/// - `containerURL(forBundleID:)` 返回目标 App 数据容器根目录的 URL，
+///   且返回前应已消费沙盒扩展 token、确认该目录可列可读；
+///   找不到抛 `containerNotFound`，够到但被拒抛 `accessDenied`。
+/// - `listApps()` 返回已装 App 列表（bundle ID + 显示名 + 容器 UUID），
+///   供 UI 选择清理目标。枚举方法见 research-exploit.md §4：
+///   LaunchServices csstore 为主、容器 metadata plist 确认、
+///   fsgetpath inode 扫描兜底。
+/// - 实现内部须处理各自的残留清理（如 worse_query 中断后残留的
+///   App Group 符号链接需下次启动自愈），不把半成品状态暴露给上层。
+protocol SandboxAccessProvider {
+    /// 路线名，用于 UI 展示与错误信息，如 "worse_query" / "hotd0g"
+    var routeName: String { get }
+    /// 当前环境下该路线是否可用（前置条件是否满足且原语已接入）。
+    /// 占位实现一律返回 false，避免 UI 误以为可以真清理。
+    func isAvailable() -> Bool
+    /// 取目标 App 数据容器根目录
+    func containerURL(forBundleID bundleID: String) throws -> URL
+    /// 枚举已装 App
+    func listApps() throws -> [TargetApp]
+}
+
+// MARK: - worse_query 路线（已接入）
+
+/// worse_query 路线（优先）：官方仓库 forcequitOS/worse_query 的
+/// worse_query.m/.h + pathleak.m/.h 已原样内嵌在 Cache/Escape/
+/// （GPL-3.0-or-later，许可全文见工程根 LICENSE-worse_query-GPL-3.0.txt，
+/// 2026-12-29 经用户确认复制接入，文件哈希与上游一致）。
+/// 仓库 README 标注支持 iOS 26.0–26.7.2 / 27.2；此前研究认为
+/// 27.3 beta 1 可用、beta 2 已修复——以真机实测为准，不预先保证。
+/// 必须有 App Group（entitlements 已声明，AltStore 免费签名自动创建）。
+///
+/// 枚举：Data/Application 父目录不可列（请求 token 被拒 -6），
+/// 用 pathleak 做 fsgetpath inode 扫描拿子容器路径（慢，首次可达
+/// 数分钟），逐个消费扩展后读 xattr
+/// com.apple.containermanager.identifier 得 bundle ID。
+/// 映射结果缓存到 UserDefaults，containerURL 优先走缓存直达。
+final class WorseQueryAccess: SandboxAccessProvider {
+    let routeName = "worse_query"
+
+    static let declaredAppGroup = "group.com.zailang.irelochelper"
+    private static let cacheKey = "worseQuery.containerMap.v1"
+    private static let containersRoot = "/var/mobile/Containers/Data/Application"
+
+    /// 当前已消费、未释放的扩展句柄（同一时间只持一个）
+    private var activeHandle: Int64 = -255
+    private var activePath: String?
+
+    var effectiveAppGroup: String {
+        if let groups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
+           let first = groups.first {
+            return first
+        }
+        return Self.declaredAppGroup
+    }
+
+    var hasAppGroupContainer: Bool {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: effectiveAppGroup) != nil
+    }
+
+    func isAvailable() -> Bool {
+        // 前置条件判断：App Group 容器存在。真正的逃逸成败只能在
+        // 消费扩展时知道（失败抛 accessDenied 并带错误码），不在此预探。
+        hasAppGroupContainer
+    }
+
+    // MARK: 扩展消费/释放
+
+    /// 消费指向 path 的沙盒扩展。成功返回句柄并保持持有，
+    /// 直到 releaseActive() 或下一次消费。错误码含义见上游 PoC：
+    /// -1 访问 App Group 失败 / -2 函数解析失败 / -3 创建 query 失败 /
+    /// -4 创建符号链接失败 / -5 query 被拒 / -6 内核拒绝发扩展 /
+    /// -255 目标不存在。
+    @discardableResult
+    func consumeExtension(path: String) throws -> Int64 {
+        if activeHandle > 0, activePath == path { return activeHandle }
+        releaseActive()
+        // iOS 26 上 AppGroup 父目录需要 alt_flags；27 起不用（上游 PoC 逻辑）
+        let altFlags = path.contains("/var/mobile/Containers/Shared/AppGroup")
+            && ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
+        let handle = worse_query(path, effectiveAppGroup, altFlags, false)
+        guard handle > 0 else {
+            throw SandboxError.accessDenied(path: "\(path)（worse_query 错误码 \(handle)）")
+        }
+        activeHandle = handle
+        activePath = path
+        return handle
+    }
+
+    func releaseActive() {
+        if activeHandle > 0 {
+            worse_query_release(activeHandle)
+        }
+        activeHandle = -255
+        activePath = nil
+    }
+
+    // MARK: 容器定位
+
+    func containerURL(forBundleID bundleID: String) throws -> URL {
+        // 先走缓存映射直达，避免每次全量 inode 扫描
+        if let cached = cachedContainerMap()[bundleID] {
+            do {
+                try consumeExtension(path: cached)
+                return URL(fileURLWithPath: cached, isDirectory: true)
+            } catch {
+                // 缓存失效（App 重装换 UUID 等）：清掉该条，落到全量枚举
+                var map = cachedContainerMap()
+                map.removeValue(forKey: bundleID)
+                saveContainerMap(map)
+            }
+        }
+        let apps = try listApps()
+        guard let app = apps.first(where: { $0.bundleID == bundleID }),
+              let uuid = app.containerUUID else {
+            throw SandboxError.containerNotFound(bundleID: bundleID)
+        }
+        let path = "\(Self.containersRoot)/\(uuid)"
+        try consumeExtension(path: path)
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    /// 全量枚举已装 App。pathleak inode 扫描很慢（上游注释：
+    /// reliable but insanely slow），调用方应在后台线程执行并给用户进度提示；
+    /// 结果写缓存，后续 containerURL 不再全扫。
+    func listApps() throws -> [TargetApp] {
+        guard hasAppGroupContainer else {
+            throw SandboxError.accessDenied(path: "App Group \(effectiveAppGroup) 容器不存在")
+        }
+        let baseline = try baselineInode()
+        let children = pathleak(Self.containersRoot, baseline) ?? []
+        var apps: [TargetApp] = []
+        var map: [String: String] = [:]
+        for path in children {
+            // 逐个消费扩展读 bundle ID，读完即释放，保持单句柄
+            guard (try? consumeExtension(path: path)) != nil else { continue }
+            let bundleID = containerIdentifier(atPath: path)
+            releaseActive()
+            guard let bundleID, !bundleID.isEmpty else { continue }
+            let uuid = (path as NSString).lastPathComponent
+            apps.append(TargetApp(bundleID: bundleID,
+                                  displayName: bundleID,
+                                  containerUUID: uuid))
+            map[bundleID] = path
+        }
+        if !map.isEmpty { saveContainerMap(map) }
+        return apps.sorted { $0.bundleID < $1.bundleID }
+    }
+
+    // MARK: 辅助
+
+    /// 在自己临时目录建文件取 inode 作 pathleak 扫描上限（上游 PoC 法）
+    private func baselineInode() throws -> UInt64 {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(".baseline_\(UUID().uuidString)")
+        try "helloworld".write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var info = stat()
+        guard stat(url.path, &info) == 0 else {
+            throw SandboxError.accessDenied(path: "无法取得 baseline inode")
+        }
+        return info.st_ino
+    }
+
+    /// 读容器 xattr 里的 bundle ID（须先消费该容器的扩展）
+    private func containerIdentifier(atPath path: String) -> String? {
+        var buf = [CChar](repeating: 0, count: 512)
+        let len = getxattr(path, "com.apple.containermanager.identifier",
+                           &buf, buf.count - 1, 0, 0)
+        guard len > 0 else { return nil }
+        return String(cString: buf)
+    }
+
+    private func cachedContainerMap() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: Self.cacheKey) as? [String: String] ?? [:]
+    }
+
+    private func saveContainerMap(_ map: [String: String]) {
+        UserDefaults.standard.set(map, forKey: Self.cacheKey)
+    }
+}
+
+// MARK: - hotd0g 占位实现
+
+/// hotd0g 路线（兜底）：作者称覆盖 iOS 15.0–27.3 RC，worse_query
+/// 被封的 27.3 beta 2+ 仍可用；无需特殊 entitlement，免费 Apple ID
+/// 签名实测可跑（不要声明 Siri entitlement，见文件头注释）。
+///
+/// 下一步接入点：
+/// 1. hotd0g 不是 Swift 包，是 PoC 工程；把原语源码（VoiceShortcuts
+///    XPC 连接、伪造 FileProvider bookmark、PhotosFileProvider 路径
+///    穿越、LocalStorage fid 路线）以 GXHotd0gAccess.h/.m 式薄层
+///    内嵌进工程（GPL-3.0-or-later）。iOS 18+ 需要 FileProvider
+///    carrier，借鉴 Facet / WQ Files 的 placeholder carrier 自造法，
+///    不依赖用户选文件夹或开 iCloud Drive。
+/// 2. `containerURL` / `listApps`：hotd0g 下 `Data/Application`
+///    父目录是普通文件夹、拿到 grant 后可直接列，再用各容器
+///    metadata plist 的 MCMMetadataIdentifier 映射 bundle ID。
+/// 3. 已知坑：iOS 27.2+ 的 Library/Caches、Library/Preferences
+///    拒绝自身 grant，要用 Library 的 grant 打开；siriactionsd 会
+///    累积不释放的沙盒扩展，长时间全量扫描可能被拖卡（4097/EPERM），
+///    需控制扫描量。4097 也可能是签名 bundle ID 不一致或
+///    siriactionsd 卡死（重启可解），与 entitlement 无关。
+struct Hotd0gAccess: SandboxAccessProvider {
+    let routeName = "hotd0g"
+
+    func isAvailable() -> Bool {
+        // 占位：原语未接入。接入后按 carrier 能否自造 / XPC 是否
+        // 连通判断；无 App Group 时自动降级到本路线。
+        false
+    }
+
+    func containerURL(forBundleID bundleID: String) throws -> URL {
+        throw SandboxError.notImplemented(route: routeName)
+    }
+
+    func listApps() throws -> [TargetApp] {
+        throw SandboxError.notImplemented(route: routeName)
+    }
+}
+
+// MARK: - 路线选择
+
+/// 双路线选择：worse_query 优先、hotd0g 兜底（research-exploit.md 结论）。
+/// 两条都不可用时返回 nil，UI 应明确显示“逃逸层不可用”，不要假装能清理。
+enum SandboxAccessFactory {
+    static var allProviders: [SandboxAccessProvider] {
+        [WorseQueryAccess(), Hotd0gAccess()]
+    }
+
+    static func preferredProvider() -> SandboxAccessProvider? {
+        allProviders.first { $0.isAvailable() }
+    }
+}
