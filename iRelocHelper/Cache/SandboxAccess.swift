@@ -98,6 +98,13 @@ final class WorseQueryAccess: SandboxAccessProvider {
     private var activeHandle: Int64 = -255
     private var activePath: String?
 
+    init() {
+        // hotd0g 原语的诊断日志接进应用页，真机排查时能看到每一步返回。
+        hd_set_logger { [weak self] line in
+            self?.onLog?("hotd0g: \(line)")
+        }
+    }
+
     /// 候选 App Group ID：签名工具可能给组 ID 加团队后缀并写进
     /// Info.plist 的 ALTAppGroups，也可能只写进描述文件权益里，
     /// 两个来源都查，再加工程声明的原始 ID 兜底。
@@ -174,29 +181,39 @@ final class WorseQueryAccess: SandboxAccessProvider {
         // create_dir=true 只跳过 lstat 存在性检查：沙盒里 lstat 别的应用
         // 容器会被拒（-255），GestaltX 也恒传 true。路径来自 LS 数据库，
         // 不存在时后续操作会如实报错。
-        // 同类工具（WQ Files）的做法：worse_query 令牌发了也可能打不开
-        // 别的应用数据容器（27.x 上它只够到系统区/AppGroup），消费后
-        // 必须实测能打开；打不开就换 hotd0g 路线（Containers 在其范围内）。
+        // 27.x 上 worse_query 的令牌对 Data/Application 会被内核拒绝
+        // （-6，实测 27.3 beta 1），所以拿到句柄后必须实测目录能列，
+        // 列不出就改走 hotd0g 路线（PhotosFileProvider 路径穿越）。
         let handle = worse_query(path, effectiveAppGroup, altFlags, true)
-        if handle > 0, FileManager.default.fileExists(atPath: path) {
+        if handle > 0, isReadableDirectory(path) {
             activeHandle = handle
             activePath = path
             return handle
         }
         if handle > 0 { worse_query_release(handle) }
-        onLog?("进容器：worse_query 令牌打不开 \((path as NSString).lastPathComponent)，改走 hotd0g")
+        onLog?("进容器：worse_query 令牌打不开 \((path as NSString).lastPathComponent)（返回 \(handle)），改走 hotd0g")
         let grant = hd_photos_grant(path) as NSDictionary
         let hotHandle = (grant["handle"] as? NSNumber)?.int64Value ?? -1
-        if hotHandle > 0, FileManager.default.fileExists(atPath: path) {
-            onLog?("进容器：hotd0g 已打开 \((path as NSString).lastPathComponent)")
-            activeHandle = hotHandle
+        let grantOK = (grant["ok"] as? Bool) ?? false
+        if (hotHandle > 0 || grantOK), isReadableDirectory(path) {
+            onLog?("进容器：hotd0g 已打开 \((path as NSString).lastPathComponent)（handle \(hotHandle)）")
+            activeHandle = hotHandle > 0 ? hotHandle : 0
             activePath = path
-            return hotHandle
+            return activeHandle
         }
         if hotHandle > 0 { worse_query_release(hotHandle) }
-        let detail = (grant["error"] as? String) ?? "handle=\(hotHandle)"
+        let detail = (grant["error"] as? String) ?? "handle=\(hotHandle) ok=\(grantOK)"
         throw SandboxError.accessDenied(
             path: "\(path)（worse_query \(handle)，hotd0g \(detail)）")
+    }
+
+    /// 真正能列出目录内容才算拿到了访问权：fileExists 在扩展无效时也可能
+    /// 返回真，只有 contentsOfDirectory 成功才说明沙盒放行。
+    private func isReadableDirectory(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return false }
+        return (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil
     }
 
     func releaseActive() {
@@ -210,15 +227,32 @@ final class WorseQueryAccess: SandboxAccessProvider {
     // MARK: 容器定位
 
     func containerURL(forBundleID bundleID: String) throws -> URL {
-        // 先走缓存映射直达，避免每次全量 inode 扫描
+        // 0) 权威路径：containermanager 按 bundle ID 精确查，不依赖 csstore
+        //    记录配对。csstore 解析是启发式的，实测同一 App 三次解析出过
+        //    三个不同 UUID，清错容器比清不掉更危险，所以优先走这里。
+        var querySummary: NSString?
+        if let queried = containerPathForBundleID(bundleID, &querySummary) {
+            onLog?("容器定位：\(querySummary ?? "identifiers 查询命中")")
+            do {
+                let url = try verifiedContainer(queried, bundleID: bundleID)
+                var map = cachedContainerMap()
+                map[bundleID] = queried
+                saveContainerMap(map)
+                return url
+            } catch {
+                onLog?("容器定位：identifiers 查到的路径进不去（\(error.localizedDescription)）")
+            }
+        } else if let querySummary {
+            onLog?("容器定位：\(querySummary)")
+        }
+        // 1) 缓存映射直达，避免每次全量 inode 扫描
         if let cachedRaw = cachedContainerMap()[bundleID] {
             let cached = cachedRaw.hasPrefix("/var/")
                 ? "/private" + cachedRaw : cachedRaw
             do {
-                try consumeExtension(path: cached)
-                return URL(fileURLWithPath: cached, isDirectory: true)
+                return try verifiedContainer(cached, bundleID: bundleID)
             } catch {
-                // 缓存失效（App 重装换 UUID 等）：清掉该条，落到全量枚举
+                // 缓存失效（App 重装换 UUID）或映射错配：清掉该条，落到全量枚举
                 var map = cachedContainerMap()
                 map.removeValue(forKey: bundleID)
                 saveContainerMap(map)
@@ -227,10 +261,29 @@ final class WorseQueryAccess: SandboxAccessProvider {
         let apps = try listApps()
         guard let app = apps.first(where: { $0.bundleID == bundleID }),
               let uuid = app.containerUUID else {
+            let map = cachedContainerMap()
+            let similar = map.keys.filter {
+                let lower = $0.lowercased()
+                return lower.contains("meituan") || lower.contains("sankuai")
+            }.sorted()
+            onLog?("容器定位：映射表 \(map.count) 条里没有 \(bundleID)；相近条目：\(similar.isEmpty ? "无" : similar.joined(separator: ", "))")
             throw SandboxError.containerNotFound(bundleID: bundleID)
         }
         let path = "\(Self.containersRoot)/\(uuid)"
+        return try verifiedContainer(path, bundleID: bundleID)
+    }
+
+    /// 消费扩展并核对容器归属（xattr 里的 bundle ID），避免 csstore
+    /// 配对错位时清到别的 App。归属读不到时不拦，读到且不一致就拒绝。
+    private func verifiedContainer(_ path: String, bundleID: String) throws -> URL {
         try consumeExtension(path: path)
+        if let actual = containerIdentifier(atPath: path), !actual.isEmpty,
+           actual != bundleID {
+            releaseActive()
+            onLog?("容器定位：映射错配，\((path as NSString).lastPathComponent) 实际属于 \(actual)，不是 \(bundleID)")
+            throw SandboxError.accessDenied(
+                path: "\(path) 实际属于 \(actual)，不是 \(bundleID)，拒绝操作")
+        }
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 
@@ -352,19 +405,34 @@ final class WorseQueryAccess: SandboxAccessProvider {
         return dirs
     }
 
-    /// 自检探针：对 AppGroup 父目录消费一次扩展并直列，
-    /// 验证 worse_query 本身在当前系统上是否还通。
+    /// 自检探针：分别测 AppGroup 父目录与数据容器父目录。
+    /// AppGroup 能列只说明 worse_query 本身没坏，不代表能跨到别的应用；
+    /// 只有 Data/Application 能列，清理别的应用缓存才有前提。
     func probeEscape() -> String {
-        let parent = "/private/var/mobile/Containers/Shared/AppGroup"
-        do {
-            try consumeExtension(path: parent)
-        } catch {
-            return "❌ worse_query 探针失败：\(error.localizedDescription)（错误码 -5/-6 多半是系统已封这条路线）"
+        let appGroupParent = "/private/var/mobile/Containers/Shared/AppGroup"
+        let dataParent = "/private/var/mobile/Containers/Data/Application"
+        var lines: [String] = []
+        var dataOK = false
+        for (label, path) in [("AppGroup 父目录", appGroupParent),
+                              ("数据容器父目录", dataParent)] {
+            do {
+                try consumeExtension(path: path)
+                let count = (try? FileManager.default.contentsOfDirectory(atPath: path))?.count ?? -1
+                releaseActive()
+                if count >= 0 {
+                    lines.append("✅ \(label)可列（\(count) 项）")
+                    if path == dataParent { dataOK = true }
+                } else {
+                    lines.append("⚠️ \(label)：扩展已拿到但列不出目录")
+                }
+            } catch {
+                lines.append("❌ \(label)：\(error.localizedDescription)")
+            }
         }
-        defer { releaseActive() }
-        let count = (try? FileManager.default.contentsOfDirectory(
-            atPath: parent))?.count ?? -1
-        return "✅ worse_query 探针通过：AppGroup 父目录可列（\(count) 项），逃逸路线还通"
+        lines.append(dataOK
+            ? "结论：数据容器父目录可列，清理路线可用"
+            : "结论：只能到 AppGroup，进不了 Data/Application——清别的应用缓存这一步当前不可用")
+        return lines.joined(separator: "\n")
     }
 
     // MARK: 辅助

@@ -249,7 +249,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
         log("描述文件授予的 App Group：\(profileGroups.isEmpty ? "无（签名时被关掉了）" : profileGroups.joined(separator: ", "))")
         log("候选组 ID：\(provider.appGroupCandidates.joined(separator: ", "))")
         if provider.hasAppGroupContainer {
-            log("✅ App Group 容器存在（\(provider.effectiveAppGroup)），够到别的应用容器的前提满足")
+            log("✅ App Group 容器存在（\(provider.effectiveAppGroup)），worse_query 路线前提满足")
         } else {
             log("❌ App Group 容器不存在：清理/预览/锁定都够不到别的应用。重装时在 AltLoad 的 Entitlements 里只开 App Groups（应用组）这一项，其他保持关闭，再覆盖安装")
         }
@@ -262,7 +262,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
         }
         log("—— 自检结束 ——")
         statusMessage = provider.hasAppGroupContainer
-            ? "自检完成：App Group 容器存在，可以预览/清理了。详情看下方日志。"
+            ? "自检完成：详情看下方日志，能否清理以“数据容器父目录”探针结果为准。"
             : "自检完成：App Group 容器不存在，这就是没生效的原因。重装时只开 App Groups 这一项权限，详情看下方日志。"
     }
 

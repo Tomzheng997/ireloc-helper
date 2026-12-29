@@ -6,6 +6,7 @@
 #import "ContainerList.h"
 #import <dlfcn.h>
 #import <objc/message.h>
+#include <xpc/xpc.h>
 
 // 路径统一成 /private/var/... 形式：沙盒扩展认这个写法，
 // /var/... 消费成功后 fileExists 仍会报不存在（2026-12-30 真机实证）
@@ -138,6 +139,96 @@ containerListFromContainerManager(NSString **summary) {
     }
     return found.count ? [found.allObjects
         sortedArrayUsingSelector:@selector(compare:)] : nil;
+}
+
+typedef void (*cq_set_identifiers_fn)(void *, xpc_object_t);
+typedef void *(*cq_get_single_fn)(void *);
+
+// 在 1..14 所有容器类别里按 bundle ID 精确查一次数据容器路径。
+// identifierAsArray=YES 时传 xpc_array([bundleID])，否则传 xpc_string；
+// 不同系统版本接受的形态不一致，两种都试。只读路径，不申请 token。
+static NSString *queryContainerPath(NSString *bundleID, BOOL identifierAsArray,
+                                    NSString **triedSummary) {
+    void *mgr = dlopen("/usr/lib/system/libsystem_containermanager.dylib",
+                       RTLD_NOW | RTLD_LOCAL);
+    if (!mgr) return nil;
+    cq_create_fn create = (cq_create_fn)dlsym(mgr, "container_query_create");
+    cq_set_u64_fn setClass = (cq_set_u64_fn)dlsym(mgr, "container_query_set_class");
+    cq_set_identifiers_fn setIdentifiers =
+        (cq_set_identifiers_fn)dlsym(mgr, "container_query_set_identifiers");
+    cq_get_single_fn getSingle =
+        (cq_get_single_fn)dlsym(mgr, "container_query_get_single_result");
+    cq_free_fn freeQuery = (cq_free_fn)dlsym(mgr, "container_query_free");
+    co_get_path_fn getPath = (co_get_path_fn)dlsym(mgr, "container_object_get_path");
+    if (!create || !setClass || !setIdentifiers || !getSingle || !freeQuery || !getPath) {
+        dlclose(mgr);
+        if (triedSummary) *triedSummary = @"identifiers 查询接口不可用";
+        return nil;
+    }
+    NSString *root = @"/private/var/mobile/Containers/Data/Application/";
+    NSString *found = nil;
+    NSMutableArray<NSString *> *others = [NSMutableArray new];
+    for (uint64_t cls = 1; cls <= 14 && !found; cls++) {
+        void *query = create();
+        if (!query) continue;
+        setClass(query, cls);
+        xpc_object_t identifier;
+        if (identifierAsArray) {
+            identifier = xpc_array_create(NULL, 0);
+            xpc_array_append_value(identifier, xpc_string_create(bundleID.UTF8String));
+        } else {
+            identifier = xpc_string_create(bundleID.UTF8String);
+        }
+        setIdentifiers(query, identifier);
+        void *result = getSingle(query);
+        if (result) {
+            const char *path = getPath(result);
+            if (path && path[0]) {
+                NSString *norm = normalizePath([NSString stringWithUTF8String:path] ?: @"");
+                NSString *uuid = [norm hasPrefix:root]
+                    ? [norm substringFromIndex:root.length] : nil;
+                if (uuid && [[NSUUID alloc] initWithUUIDString:uuid]) {
+                    found = norm;
+                } else {
+                    [others addObject:[NSString stringWithFormat:@"%llu:%@",
+                        (unsigned long long)cls, norm]];
+                }
+            }
+        }
+        freeQuery(query);
+    }
+    dlclose(mgr);
+    if (triedSummary) {
+        if (found) {
+            *triedSummary = [NSString stringWithFormat:@"%@ 命中 %@",
+                identifierAsArray ? @"xpc_array" : @"xpc_string", found];
+        } else if (others.count) {
+            *triedSummary = [NSString stringWithFormat:@"返回的不是数据容器（%@）",
+                [others componentsJoinedByString:@", "]];
+        } else {
+            *triedSummary = [NSString stringWithFormat:@"%@ 各 class 都无结果",
+                identifierAsArray ? @"xpc_array" : @"xpc_string"];
+        }
+    }
+    return found;
+}
+
+NSString *containerPathForBundleID(NSString *bundleID, NSString **summary) {
+    if (bundleID.length == 0) return nil;
+    NSString *first = nil;
+    NSString *second = nil;
+    NSString *path = queryContainerPath(bundleID, NO, &first);
+    if (!path) path = queryContainerPath(bundleID, YES, &second);
+    if (summary) {
+        if (path) {
+            *summary = [NSString stringWithFormat:@"identifiers 查询命中（%@）",
+                second ? second : first];
+        } else {
+            *summary = [NSString stringWithFormat:@"identifiers 查询无结果（%@；%@）",
+                first ?: @"-", second ?: @"-"];
+        }
+    }
+    return path;
 }
 
 // MARK: - LaunchServices 数据库（csstore）

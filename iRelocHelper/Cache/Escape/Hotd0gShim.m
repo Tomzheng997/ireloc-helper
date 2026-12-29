@@ -1214,19 +1214,26 @@ static NSDictionary *ReplyShapeResolveWithReplyTimeout(NSData *bm, NSString *lab
         @"replyKeys": BookmarkKeySummary(reply),
     }];
     if (outReply) *outReply = reply;
+    int64_t keptHandle = -1;
     int releaseErrors = 0;
     if (scope.length) {
         int64_t handle = ConsumeScope(scope);
+        if (!releaseScopes && handle >= 0 && keptHandle < 0) keptHandle = handle;
         if (releaseScopes && handle >= 0) releaseErrors += sandbox_extension_release(handle) != 0;
     }
     if (promiseScope.length) {
         int64_t handle = ConsumeScope(promiseScope);
+        if (!releaseScopes && handle >= 0 && keptHandle < 0) keptHandle = handle;
         if (releaseScopes && handle >= 0) releaseErrors += sandbox_extension_release(handle) != 0;
     }
     if (originalScope.length) {
         int64_t handle = ConsumeScope(originalScope);
+        if (!releaseScopes && handle >= 0 && keptHandle < 0) keptHandle = handle;
         if (releaseScopes && handle >= 0) releaseErrors += sandbox_extension_release(handle) != 0;
     }
+    // 不释放扩展的调用方（bookmark / Photos 穿越路线）需要拿到消费后的
+    // 句柄：Swift 侧靠它判断 grant 是否成功并负责后续 release。
+    if (!releaseScopes) row[@"handle"] = @(keptHandle);
     if (releaseScopes) row[@"releaseErrorCount"] = @(releaseErrors);
     return row;
 }

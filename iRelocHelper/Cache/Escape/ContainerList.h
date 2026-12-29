@@ -30,4 +30,11 @@ NSDictionary<NSString *, NSString *> *_Nullable
     containerListFromLSStore(NSString *group,
                              NSString *_Nullable *_Nullable summary);
 
+/// 容器管理器按 bundle ID 精确查数据容器路径（container_query_set_identifiers），
+/// 返回 /private/var/mobile/Containers/Data/Application/<UUID>。
+/// 不依赖 csstore 记录配对，是 bundle ID -> 容器路径的权威来源；查不到返回 nil，
+/// summary 写一句人话结果，给日志用。
+NSString *_Nullable
+    containerPathForBundleID(NSString *bundleID, NSString *_Nullable *_Nullable summary);
+
 NS_ASSUME_NONNULL_END

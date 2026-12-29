@@ -33,10 +33,14 @@
 - 改不了「外设产生」来源标记（locationd 盖章）
 - 自动开关不了系统定位服务总开关，远距离模拟后可能需手动关开一次
 - 清缓存前目标 App 须先关闭（非越狱无法强杀其他 App）
-- worse_query 已接入：pathleak inode 扫描枚举容器（慢，首次可达数分钟，
-  结果缓存），逐个消费扩展读 xattr 得 bundle ID；上游 README 标注支持
-  iOS 26.0–26.7.2 / 27.2，27.3 beta 1 是否可用以真机实测为准
-- hotd0g 兜底仍为接口占位，未接入
+- worse_query 已接入：27.3 beta 1 实测只能到 AppGroup / 系统区，
+  对 Data/Application 会被内核拒发扩展（错误码 -6）
+- hotd0g 兜底已接入 `Cache/Escape/Hotd0gShim.m`（PhotosFileProvider
+  路径穿越路线 `hd_photos_grant`），worse_query 打不开目标容器时自动改走；
+  0.3.12 修掉了 grant 不返回 handle 导致兜底恒失败的问题
+- 容器定位优先用 containermanager 的 `container_query_set_identifiers`
+  按 bundle ID 精确查路径；csstore 解析只做兜底，并在消费扩展后读
+  xattr 核对容器归属，防映射错位清错 App
 - 本工程以 GPL-3.0-or-later 管理
 
 研究依据见上级目录 `research-exploit.md`、`research-ireloc-intents.md`。
