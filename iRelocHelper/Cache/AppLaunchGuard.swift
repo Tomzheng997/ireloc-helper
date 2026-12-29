@@ -47,12 +47,26 @@ struct GuardedApp: Identifiable, Codable, Equatable {
     var lastBackupPath: String?
     /// 已锁定快照包含的相对路径（解锁时用）
     var lockedRelativePaths: [String] = []
+    /// 隐私模式：强重置该应用（清缓存/偏好/会话/Cookie，会掉登录）。
+    /// 与普通定位清理分开，默认关，必须用户在隐私页明确打开。
+    var privacyModeEnabled: Bool = false
+    /// 隐私重置时连 Documents 一起清（本地文档/下载，默认关）
+    var privacyIncludeDocuments: Bool = false
+    var privacyLastResetAt: Date?
+    /// 最近一次隐私重置的备份目录（可还原）
+    var privacyLastBackupPath: String?
+    var clearAllLastResetAt: Date?
+    /// 最近一次「清除全部数据」的备份目录（可还原）
+    var clearAllLastBackupPath: String?
 
     // 容错解码：以后加新字段，旧版本存的已选应用也不会丢。
     enum CodingKeys: String, CodingKey {
         case bundleID, displayName, clearOnLaunch, lockEnabled, freezeWrites
         case autoLockAfterClear, cleanContentMatched, lastClearedAt, lockedAt, lastBackupPath
         case lockedRelativePaths
+        case privacyModeEnabled, privacyIncludeDocuments
+        case privacyLastResetAt, privacyLastBackupPath
+        case clearAllLastResetAt, clearAllLastBackupPath
     }
 
     init(bundleID: String, displayName: String,
@@ -60,7 +74,13 @@ struct GuardedApp: Identifiable, Codable, Equatable {
          freezeWrites: Bool = false, autoLockAfterClear: Bool = true,
          cleanContentMatched: Bool = false,
          lastClearedAt: Date? = nil, lockedAt: Date? = nil,
-         lastBackupPath: String? = nil, lockedRelativePaths: [String] = []) {
+         lastBackupPath: String? = nil, lockedRelativePaths: [String] = [],
+         privacyModeEnabled: Bool = false,
+         privacyIncludeDocuments: Bool = false,
+         privacyLastResetAt: Date? = nil,
+         privacyLastBackupPath: String? = nil,
+         clearAllLastResetAt: Date? = nil,
+         clearAllLastBackupPath: String? = nil) {
         self.bundleID = bundleID
         self.displayName = displayName
         self.clearOnLaunch = clearOnLaunch
@@ -72,6 +92,12 @@ struct GuardedApp: Identifiable, Codable, Equatable {
         self.lockedAt = lockedAt
         self.lastBackupPath = lastBackupPath
         self.lockedRelativePaths = lockedRelativePaths
+        self.privacyModeEnabled = privacyModeEnabled
+        self.privacyIncludeDocuments = privacyIncludeDocuments
+        self.privacyLastResetAt = privacyLastResetAt
+        self.privacyLastBackupPath = privacyLastBackupPath
+        self.clearAllLastResetAt = clearAllLastResetAt
+        self.clearAllLastBackupPath = clearAllLastBackupPath
     }
 
     init(from decoder: Decoder) throws {
@@ -90,6 +116,18 @@ struct GuardedApp: Identifiable, Codable, Equatable {
         lastBackupPath = try c.decodeIfPresent(String.self, forKey: .lastBackupPath)
         lockedRelativePaths = try c.decodeIfPresent(
             [String].self, forKey: .lockedRelativePaths) ?? []
+        privacyModeEnabled = try c.decodeIfPresent(
+            Bool.self, forKey: .privacyModeEnabled) ?? false
+        privacyIncludeDocuments = try c.decodeIfPresent(
+            Bool.self, forKey: .privacyIncludeDocuments) ?? false
+        privacyLastResetAt = try c.decodeIfPresent(
+            Date.self, forKey: .privacyLastResetAt)
+        privacyLastBackupPath = try c.decodeIfPresent(
+            String.self, forKey: .privacyLastBackupPath)
+        clearAllLastResetAt = try c.decodeIfPresent(
+            Date.self, forKey: .clearAllLastResetAt)
+        clearAllLastBackupPath = try c.decodeIfPresent(
+            String.self, forKey: .clearAllLastBackupPath)
     }
 
     var targetApp: TargetApp {
@@ -148,6 +186,10 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
     @Published private(set) var logs: [GuardLogEntry] = []
     @Published private(set) var previewBundleID: String?
     @Published private(set) var previewLines: [String] = []
+    @Published private(set) var privacyPreviewBundleID: String?
+    @Published private(set) var privacyPreviewLines: [String] = []
+    @Published private(set) var clearAllPreviewBundleID: String?
+    @Published private(set) var clearAllPreviewLines: [String] = []
     /// 待自动锁定的应用（清理并启动后等待它获取最新定位并写缓存）。
     /// 切回本 App 时自动快照锁定，不用重启手机、不用划掉重开目标应用。
     @Published private(set) var pendingAutoLockBundleID: String?
@@ -161,6 +203,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
     private static let logsKey = "appLaunchGuard.logs.v1"
     private let provider = WorseQueryAccess()
     private lazy var cleaner = CacheCleaner(provider: provider)
+    private lazy var privacyResetter = PrivacyReset(provider: provider)
     private let queue = DispatchQueue(label: "appLaunchGuard.work", qos: .userInitiated)
     /// 后台保活定位：待自动锁定期间靠后台定位更新让本 App 不被系统
     /// 挂起，这样不用切回本 App 也能在后台等目标应用写好最新缓存
@@ -328,6 +371,23 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
             .appendingPathComponent("\(bundleID)-\(stamp)", isDirectory: true)
     }
 
+    private func privacyBackupDirectory(for bundleID: String) -> URL {
+        strongResetBackupDirectory(prefix: "privacy", for: bundleID)
+    }
+
+    private func clearAllBackupDirectory(for bundleID: String) -> URL {
+        strongResetBackupDirectory(prefix: "clearall", for: bundleID)
+    }
+
+    private func strongResetBackupDirectory(prefix: String,
+                                            for bundleID: String) -> URL {
+        let stamp = Int(Date().timeIntervalSince1970)
+        return documentsURL()
+            .appendingPathComponent("Backups", isDirectory: true)
+            .appendingPathComponent("\(prefix)-\(bundleID)-\(stamp)",
+                                    isDirectory: true)
+    }
+
     private func snapshotDirectory(for bundleID: String) -> URL {
         documentsURL()
             .appendingPathComponent("LockedCache", isDirectory: true)
@@ -431,6 +491,69 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
             from: URL(fileURLWithPath: path, isDirectory: true))
         try cleaner.restore(manifest: manifest)
         return manifest.entries.count
+    }
+
+
+    // MARK: 隐私模式强重置（与普通定位清理分开，会掉登录）
+
+    func performPrivacyPreview(_ app: GuardedApp) throws -> PrivacyPreview {
+        defer { provider.releaseActive() }
+        return try privacyResetter.preview(
+            for: app.targetApp,
+            includeDocuments: app.privacyIncludeDocuments)
+    }
+
+    func performClearAllPreview(_ app: GuardedApp) throws -> PrivacyPreview {
+        defer { provider.releaseActive() }
+        return try privacyResetter.preview(
+            for: app.targetApp,
+            includeDocuments: true,
+            clearAll: true)
+    }
+
+    /// 强重置（隐私重置 / 清除全部数据共用）：先处理锁定状态，
+    /// 再备份后删除。若该应用有锁定快照或只读锁定，先走
+    /// performUnlock 解锁并删除锁定快照——否则只读文件删不掉，
+    /// 且下次「清理并启动」会把旧锁定缓存放回去，污染新环境。
+    /// 返回 (重置结果, 是否先解锁过)。
+    func performPrivacyReset(_ app: GuardedApp, clearAll: Bool = false)
+        throws -> (result: PrivacyResetResult, didUnlock: Bool) {
+        let snapshotManifest = snapshotDirectory(for: app.bundleID)
+            .appendingPathComponent("manifest.json")
+        let hasLock = app.lockedAt != nil
+            || app.freezeWrites
+            || !app.lockedRelativePaths.isEmpty
+            || FileManager.default.fileExists(atPath: snapshotManifest.path)
+        if hasLock {
+            _ = try performUnlock(app)
+        }
+        defer { provider.releaseActive() }
+        let result = try privacyResetter.reset(
+            for: app.targetApp,
+            includeDocuments: clearAll ? true : app.privacyIncludeDocuments,
+            backupDirectory: clearAll
+                ? clearAllBackupDirectory(for: app.bundleID)
+                : privacyBackupDirectory(for: app.bundleID),
+            clearAll: clearAll)
+        return (result, hasLock)
+    }
+
+    func performRestorePrivacyBackup(_ app: GuardedApp) throws -> Int {
+        defer { provider.releaseActive() }
+        guard let path = app.privacyLastBackupPath else { return 0 }
+        let manifest = try cleaner.loadManifest(
+            from: URL(fileURLWithPath: path, isDirectory: true))
+        return try privacyResetter.restore(manifest: manifest,
+                                           for: app.targetApp)
+    }
+
+    func performRestoreClearAllBackup(_ app: GuardedApp) throws -> Int {
+        defer { provider.releaseActive() }
+        guard let path = app.clearAllLastBackupPath else { return 0 }
+        let manifest = try cleaner.loadManifest(
+            from: URL(fileURLWithPath: path, isDirectory: true))
+        return try privacyResetter.restore(manifest: manifest,
+                                           for: app.targetApp)
     }
 
     func performPreview(_ app: GuardedApp) throws -> [String] {
@@ -675,6 +798,145 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
                 self.cancelPendingAutoLock()
             }
             return "已在后台自动锁定 \(app.displayName) 获取到的最新定位缓存（\(count) 个文件），不用切回本 App、不用重启。以后每次清理并启动都会放回这份锁定缓存。"
+        }
+    }
+
+
+    // MARK: 隐私模式界面封装
+
+    func previewPrivacyReset(_ app: GuardedApp) {
+        run(label: "正在预览 \(app.displayName) 隐私重置将清的内容…") {
+            [weak self] in
+            guard let self else { return "" }
+            let preview = try self.performPrivacyPreview(app)
+            DispatchQueue.main.async {
+                self.privacyPreviewBundleID = app.bundleID
+                self.privacyPreviewLines = preview.lines
+            }
+            return preview.totalCount == 0
+                ? "\(app.displayName) 隐私重置范围内没有可清的文件（跳过 \(preview.skippedCount) 个）。"
+                : "\(app.displayName) 隐私重置将清 \(preview.totalCount) 个文件、约 \(PrivacyReset.formatBytes(preview.totalBytes))，含登录态和 Cookie，会退出登录。分组统计在下方，确认后再点「隐私重置并启动」。"
+        }
+    }
+
+    /// 隐私重置并启动：强重置后打开目标应用。它会像刚装上一样
+    /// 重新开始（掉登录、清 Cookie/会话），但 IDFV、钥匙串、
+    /// DeviceCheck/App Attest、机型等系统层标识清不掉，
+    /// 不等于换了新手机。重置前请先把目标应用从后台划掉。
+    func privacyResetAndLaunch(_ app: GuardedApp) {
+        guard app.privacyModeEnabled else {
+            statusMessage = "\(app.displayName) 的隐私模式开关还没打开。先在隐私页打开开关，再点重置，避免误触强清。"
+            return
+        }
+        var launchAfter = false
+        run(label: "正在隐私重置 \(app.displayName)（先备份再强清）…") {
+            [weak self] in
+            guard let self else { return "" }
+            let (result, didUnlock) = try self.performPrivacyReset(app)
+            DispatchQueue.main.async {
+                self.mutate(bundleID: app.bundleID) {
+                    $0.privacyLastResetAt = Date()
+                    $0.privacyLastBackupPath = result.backupPath
+                    if didUnlock {
+                        $0.lockedAt = nil
+                        $0.lockedRelativePaths = []
+                    }
+                }
+            }
+            var text = "已隐私重置 \(app.displayName)：清了 \(result.deletedCount) 个文件、约 \(PrivacyReset.formatBytes(result.deletedBytes))，登录态和 Cookie 已清，打开后需要重新登录。备份在 \(result.backupPath)，可在隐私页还原。"
+            if result.skippedCount > 0 {
+                text += "跳过 \(result.skippedCount) 个文件（符号链接/超大/元数据等），不是绝对干净。"
+            }
+            if result.failedCount > 0 {
+                text += "\(result.failedCount) 个文件没删掉，可先划掉该应用再试一次，或用备份还原。"
+            }
+            if didUnlock {
+                text += "重置前已先解锁并删除旧的锁定缓存快照，避免旧缓存放回污染新环境；定位锁定需要重新获取后再锁。"
+            }
+            if !app.privacyIncludeDocuments {
+                text += "Documents 没清，本地文档和下载还在。"
+            }
+            text += "提醒：IDFV、钥匙串、DeviceCheck/App Attest、机型系统版本清不掉，这不等于换了新手机。"
+            launchAfter = true
+            return text
+        } after: { [weak self] in
+            guard launchAfter else { return }
+            self?.launch(app)
+        }
+    }
+
+    func restorePrivacyBackup(_ app: GuardedApp) {
+        run(label: "正在还原 \(app.displayName) 的隐私备份…") {
+            [weak self] in
+            guard let self else { return "" }
+            let count = try self.performRestorePrivacyBackup(app)
+            return "已把 \(app.displayName) 隐私重置前的 \(count) 个文件还原回去（含当时的登录态和 Cookie）。先划掉该应用再打开，还原才完整。"
+        }
+    }
+
+
+    func previewClearAllData(_ app: GuardedApp) {
+        run(label: "正在预览 \(app.displayName) 全部数据…") {
+            [weak self] in
+            guard let self else { return "" }
+            let preview = try self.performClearAllPreview(app)
+            DispatchQueue.main.async {
+                self.clearAllPreviewBundleID = app.bundleID
+                self.clearAllPreviewLines = preview.lines
+            }
+            return preview.totalCount == 0
+                ? "\(app.displayName) 容器内没有可清的文件（跳过 \(preview.skippedCount) 个）。"
+                : "\(app.displayName) 清除全部数据将清 \(preview.totalCount) 个文件、约 \(PrivacyReset.formatBytes(preview.totalBytes))，含文档、下载、数据库和设置，会退出登录，接近刚安装。按顶层目录分组在下方，确认后再点「清除全部数据并启动」。"
+        }
+    }
+
+    /// 清除全部数据并启动：容器内全部普通文件先备份后删，
+    /// 只保留容器元数据和空目录，接近刚安装。与安卓的差别：
+    /// iOS 系统权限（TCC）、钥匙串、IDFV、DeviceCheck 不在
+    /// 容器里，清不掉，权限弹窗可能不会重新出现。
+    /// 清除前请先把目标应用从后台划掉。
+    func clearAllDataAndLaunch(_ app: GuardedApp) {
+        var launchAfter = false
+        run(label: "正在清除 \(app.displayName) 全部数据（先备份再全清）…") {
+            [weak self] in
+            guard let self else { return "" }
+            let (result, didUnlock) = try self.performPrivacyReset(
+                app, clearAll: true)
+            DispatchQueue.main.async {
+                self.mutate(bundleID: app.bundleID) {
+                    $0.clearAllLastResetAt = Date()
+                    $0.clearAllLastBackupPath = result.backupPath
+                    if didUnlock {
+                        $0.lockedAt = nil
+                        $0.lockedRelativePaths = []
+                    }
+                }
+            }
+            var text = "已清除 \(app.displayName) 全部数据：清了 \(result.deletedCount) 个文件、约 \(PrivacyReset.formatBytes(result.deletedBytes))，只保留容器元数据和空目录，接近刚安装，打开后需要重新登录、重新设置。备份在 \(result.backupPath)，可在隐私页还原。"
+            if result.skippedCount > 0 {
+                text += "跳过 \(result.skippedCount) 个文件（符号链接/超过 256 MiB/容器元数据等），不是绝对清干净。"
+            }
+            if result.failedCount > 0 {
+                text += "\(result.failedCount) 个文件没删掉，可先划掉该应用再试一次，或用备份还原。"
+            }
+            if didUnlock {
+                text += "清除前已先解锁并删除旧的锁定缓存快照，避免旧缓存放回污染；定位锁定需要重新获取后再锁。"
+            }
+            text += "与安卓的差别：定位/相册等系统权限、钥匙串、IDFV、DeviceCheck 不在容器里，清不掉，权限弹窗可能不会重新出现。"
+            launchAfter = true
+            return text
+        } after: { [weak self] in
+            guard launchAfter else { return }
+            self?.launch(app)
+        }
+    }
+
+    func restoreClearAllBackup(_ app: GuardedApp) {
+        run(label: "正在还原 \(app.displayName) 清除全部数据前的备份…") {
+            [weak self] in
+            guard let self else { return "" }
+            let count = try self.performRestoreClearAllBackup(app)
+            return "已把 \(app.displayName) 清除全部数据前的 \(count) 个文件还原回去（含当时的登录态、文档和设置）。先划掉该应用再打开，还原才完整。"
         }
     }
 
