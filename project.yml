@@ -21,6 +21,8 @@ targets:
       path: Config/Info.plist
       properties:
         CFBundleDisplayName: iReloc辅助
+        CFBundleShortVersionString: "0.3.0"
+        CFBundleVersion: "3"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
