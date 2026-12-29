@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 「应用」页：选择指定应用，设置启动时清理定位缓存与锁定缓存。
 /// 字号放大、按钮做大，方便视力障碍用户操作；每步先确认防误触。
@@ -76,6 +77,7 @@ struct AppsPage: View {
                 previewSection
             }
             addSection
+            logSection
         }
         .confirmationDialog(
             confirmTitle,
@@ -452,6 +454,46 @@ struct AppsPage: View {
             .accessibilityLabel("添加 \(name)")
         }
         .frame(minHeight: 60)
+    }
+
+
+    // MARK: 日志与自检
+
+    private var logSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("日志与自检")
+                .font(.system(size: 24, weight: .bold))
+            Text("每一步成没成、卡在哪都记在这里。没生效时先点一键自检，再把日志复制发给助手看。")
+                .font(.body)
+                .foregroundColor(secondaryText)
+            bigButton(title: "一键自检", icon: "stethoscope", prominent: true) {
+                manager.runSelfCheck()
+            }
+            HStack(spacing: 12) {
+                smallButton(title: "复制日志", icon: "doc.on.doc") {
+                    UIPasteboard.general.string = manager.logsText
+                }
+                smallButton(title: "清空日志", icon: "trash") {
+                    manager.clearLogs()
+                }
+            }
+            if manager.logs.isEmpty {
+                Text("暂无日志。点一键自检，或做一次预览/清理，这里就会有记录。")
+                    .font(.body)
+                    .foregroundColor(secondaryText)
+            } else {
+                ForEach(manager.logs.suffix(80)) { entry in
+                    Text(entry.line)
+                        .font(.system(size: 15, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 
     // MARK: 确认弹窗

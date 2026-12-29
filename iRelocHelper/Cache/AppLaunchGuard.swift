@@ -127,12 +127,25 @@ enum KnownApps {
     }
 }
 
+/// 一条运行日志（持久化，应用页可看可复制）。
+struct GuardLogEntry: Codable, Identifiable {
+    var id = UUID()
+    var date: Date
+    var message: String
+    var line: String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return "[\(f.string(from: date))] \(message)"
+    }
+}
+
 final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var guarded: [GuardedApp] = []
     @Published private(set) var scannedApps: [TargetApp] = []
     @Published private(set) var isBusy = false
     @Published private(set) var busyLabel = ""
     @Published private(set) var statusMessage: String?
+    @Published private(set) var logs: [GuardLogEntry] = []
     @Published private(set) var previewBundleID: String?
     @Published private(set) var previewLines: [String] = []
     /// 待自动锁定的应用（清理并启动后等待它获取最新定位并写缓存）。
@@ -145,6 +158,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
 
     private static let storageKey = "appLaunchGuard.guarded.v1"
     private static let pendingKey = "appLaunchGuard.pendingAutoLock.v1"
+    private static let logsKey = "appLaunchGuard.logs.v1"
     private let provider = WorseQueryAccess()
     private lazy var cleaner = CacheCleaner(provider: provider)
     private let queue = DispatchQueue(label: "appLaunchGuard.work", qos: .userInitiated)
@@ -163,6 +177,10 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
         super.init()
         keepAliveManager.delegate = self
         locationAuthorization = keepAliveManager.authorizationStatus
+        if let data = UserDefaults.standard.data(forKey: Self.logsKey),
+           let decoded = try? JSONDecoder().decode([GuardLogEntry].self, from: data) {
+            logs = decoded
+        }
         if let data = UserDefaults.standard.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([GuardedApp].self, from: data) {
             guarded = decoded
@@ -185,6 +203,75 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
                           displayName: KnownApps.name(forBundleID: bundleID) ?? bundleID,
                           containerUUID: (map[bundleID] as NSString?)?.lastPathComponent)
             }
+        }
+    }
+
+    // MARK: 日志与自检
+
+    func log(_ message: String) {
+        let append = { [weak self] in
+            guard let self else { return }
+            self.logs.append(GuardLogEntry(date: Date(), message: message))
+            if self.logs.count > 300 {
+                self.logs.removeFirst(self.logs.count - 300)
+            }
+            if let data = try? JSONEncoder().encode(self.logs) {
+                UserDefaults.standard.set(data, forKey: Self.logsKey)
+            }
+        }
+        if Thread.isMainThread { append() }
+        else { DispatchQueue.main.async(execute: append) }
+    }
+
+    func clearLogs() {
+        logs = []
+        UserDefaults.standard.removeObject(forKey: Self.logsKey)
+        log("日志已清空")
+    }
+
+    var logsText: String { logs.map(\.line).joined(separator: "\n") }
+
+    /// 一键自检：把生效前提逐项写进日志，卡在哪一目了然。
+    func runSelfCheck() {
+        let version = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        let os = ProcessInfo.processInfo.operatingSystemVersionString
+        log("—— 自检开始 ——")
+        log("辅助 App 版本 \(version)（\(build)），系统 \(os)")
+        log("本 App bundle ID：\(Bundle.main.bundleIdentifier ?? "未知")")
+        let altGroups = Bundle.main.object(
+            forInfoDictionaryKey: "ALTAppGroups") as? [String] ?? []
+        log("Info.plist ALTAppGroups：\(altGroups.isEmpty ? "无" : altGroups.joined(separator: ", "))")
+        let profileGroups = WorseQueryAccess.profileEntitlementGroups()
+        log("描述文件授予的 App Group：\(profileGroups.isEmpty ? "无（签名时被关掉了）" : profileGroups.joined(separator: ", "))")
+        log("候选组 ID：\(provider.appGroupCandidates.joined(separator: ", "))")
+        if provider.hasAppGroupContainer {
+            log("✅ App Group 容器存在（\(provider.effectiveAppGroup)），够到别的应用容器的前提满足")
+        } else {
+            log("❌ App Group 容器不存在：清理/预览/锁定都够不到别的应用。重装时在 AltLoad 的 Entitlements 里只开 App Groups（应用组）这一项，其他保持关闭，再覆盖安装")
+        }
+        log("定位权限：\(authorizationText)（后台自动锁定需要「始终」）")
+        log("已选应用 \(guarded.count) 个：\(guarded.map(\.displayName).joined(separator: "、"))")
+        log("容器映射缓存 \(scannedApps.count) 个应用")
+        if let pending = pendingAutoLockBundleID {
+            log("待自动锁定：\(pending)")
+        }
+        log("—— 自检结束 ——")
+        statusMessage = provider.hasAppGroupContainer
+            ? "自检完成：App Group 容器存在，可以预览/清理了。详情看下方日志。"
+            : "自检完成：App Group 容器不存在，这就是没生效的原因。重装时只开 App Groups 这一项权限，详情看下方日志。"
+    }
+
+    private var authorizationText: String {
+        switch locationAuthorization {
+        case .authorizedAlways: return "始终"
+        case .authorizedWhenInUse: return "使用期间"
+        case .denied: return "已拒绝"
+        case .restricted: return "受限制"
+        case .notDetermined: return "未决定"
+        @unknown default: return "未知"
         }
     }
 
@@ -350,17 +437,23 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
         isBusy = true
         busyLabel = label
         statusMessage = nil
+        log(label)
         queue.async { [weak self] in
             let message: String
             do {
                 message = try work()
             } catch {
-                message = "没做成：\(error.localizedDescription)"
+                if error.localizedDescription.contains("App Group") {
+                    message = "没做成：App Group 容器不存在，够不到别的应用。重装时在 AltLoad 的 Entitlements 里只开 App Groups（应用组）这一项，其他保持关闭，再覆盖安装。点「一键自检」看日志详情。"
+                } else {
+                    message = "没做成：\(error.localizedDescription)"
+                }
             }
             DispatchQueue.main.async {
                 self?.isBusy = false
                 self?.busyLabel = ""
                 self?.statusMessage = message
+                self?.log(message)
                 after?()
             }
         }
@@ -483,6 +576,10 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
         keepAliveManager.allowsBackgroundLocationUpdates = true
         keepAliveManager.showsBackgroundLocationIndicator = true
         locationAuthorization = keepAliveManager.authorizationStatus
+        if let data = UserDefaults.standard.data(forKey: Self.logsKey),
+           let decoded = try? JSONDecoder().decode([GuardLogEntry].self, from: data) {
+            logs = decoded
+        }
         if requestAlways,
            locationAuthorization == .notDetermined
             || locationAuthorization == .authorizedWhenInUse {

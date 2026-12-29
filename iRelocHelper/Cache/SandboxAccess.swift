@@ -95,17 +95,57 @@ final class WorseQueryAccess: SandboxAccessProvider {
     private var activeHandle: Int64 = -255
     private var activePath: String?
 
-    var effectiveAppGroup: String {
-        if let groups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
-           let first = groups.first {
-            return first
+    /// 候选 App Group ID：签名工具可能给组 ID 加团队后缀并写进
+    /// Info.plist 的 ALTAppGroups，也可能只写进描述文件权益里，
+    /// 两个来源都查，再加工程声明的原始 ID 兜底。
+    var appGroupCandidates: [String] {
+        var candidates: [String] = []
+        if let groups = Bundle.main.object(
+            forInfoDictionaryKey: "ALTAppGroups") as? [String] {
+            candidates += groups
         }
-        return Self.declaredAppGroup
+        candidates += Self.profileEntitlementGroups()
+        candidates.append(Self.declaredAppGroup)
+        var seen = Set<String>()
+        return candidates.filter { seen.insert($0).inserted }
+    }
+
+    /// 真正能拿到容器的那个组 ID；都拿不到时返回第一个候选，
+    /// 错误信息里能看出实际用的 ID。
+    var effectiveAppGroup: String {
+        for candidate in appGroupCandidates
+        where FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: candidate) != nil {
+            return candidate
+        }
+        return appGroupCandidates.first ?? Self.declaredAppGroup
     }
 
     var hasAppGroupContainer: Bool {
-        FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: effectiveAppGroup) != nil
+        appGroupCandidates.contains {
+            FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: $0) != nil
+        }
+    }
+
+    /// 从内嵌描述文件里读实际授予的 App Group 权益。
+    /// 描述文件是签名过的，中间嵌着一份 XML plist，截出来解析。
+    static func profileEntitlementGroups() -> [String] {
+        guard let path = Bundle.main.path(
+                forResource: "embedded", ofType: "mobileprovision"),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let text = String(data: data, encoding: .isoLatin1),
+              let start = text.range(of: "<?xml"),
+              let end = text.range(of: "</plist>"),
+              let plistData = String(text[start.lowerBound..<end.upperBound])
+                .data(using: .isoLatin1),
+              let plist = try? PropertyListSerialization.propertyList(
+                from: plistData, format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any],
+              let groups = entitlements[
+                "com.apple.security.application-groups"] as? [String]
+        else { return [] }
+        return groups
     }
 
     func isAvailable() -> Bool {
