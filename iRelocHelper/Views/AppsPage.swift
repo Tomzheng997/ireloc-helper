@@ -5,6 +5,7 @@ import SwiftUI
 struct AppsPage: View {
     @ObservedObject var manager: AppLaunchGuard
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var manualBundleID = ""
     @State private var manualName = ""
@@ -67,6 +68,9 @@ struct AppsPage: View {
                     .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
                     .accessibilityLabel("结果：\(message)")
             }
+            if let pendingID = manager.pendingAutoLockBundleID {
+                pendingBanner(bundleID: pendingID)
+            }
             guardedSection
             if !manager.previewLines.isEmpty {
                 previewSection
@@ -89,6 +93,46 @@ struct AppsPage: View {
         } message: {
             Text(confirmMessage)
         }
+        .onAppear { manager.checkPendingAutoLock() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { manager.checkPendingAutoLock() }
+        }
+    }
+
+    /// 待自动锁定横幅：后台自动锁进行中时显示；没给「始终」定位
+    /// 权限时如实提示后台锁不了、切回才会锁，并给设置入口。
+    private func pendingBanner(bundleID: String) -> some View {
+        let name = manager.guarded.first { $0.bundleID == bundleID }?.displayName
+            ?? bundleID
+        return VStack(alignment: .leading, spacing: 12) {
+            Text("正在等 \(name) 获取最新定位")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundColor(primary)
+            if manager.canLockInBackground {
+                Text("它写好最新定位缓存后，本 App 会在后台自动锁定，你不用切回来、不用重启。")
+                    .font(.title3)
+            } else {
+                Text("本 App 的定位权限还不是「始终」，后台会被系统挂起，暂时只能等你切回本 App 时自动锁定。去设置里把定位改成「始终」，以后就不用切回了。")
+                    .font(.title3)
+                smallButton(title: "去设置改定位权限", icon: "gearshape.fill") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+            }
+            HStack(spacing: 12) {
+                smallButton(title: "现在就锁定", icon: "lock.fill") {
+                    manager.checkPendingAutoLock(force: true)
+                }
+                smallButton(title: "取消自动锁定", icon: "xmark.circle") {
+                    manager.cancelPendingAutoLock()
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 
     // MARK: 说明
@@ -98,7 +142,7 @@ struct AppsPage: View {
             Text("指定应用定位缓存")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundColor(primary)
-            Text("选好应用后，点「清理并启动」会先备份并清除它的定位缓存，再打开它，迫使它重新获取当前定位。重新获取好、把它划掉后，点「锁定当前缓存」，以后每次启动都会放回这份锁定缓存。")
+            Text("选好应用后，点「清理并启动」会先备份并清除它的定位缓存，再打开它，迫使它重新获取最新定位。它写好缓存后，本 App 在后台自动锁定这份最新缓存，你不用切回来、不用重启；以后每次启动都会放回这份锁定缓存。后台自动锁定需要把本 App 的定位权限选成「始终」。")
                 .font(.title3)
             Text("清理前请先把目标应用从后台划掉。iOS 不允许后台拦截别的应用启动，所以启动入口用这里的按钮，或快捷指令里的「清理指定应用定位缓存」动作。")
                 .font(.title3)
@@ -163,6 +207,9 @@ struct AppsPage: View {
                           ? "尚未锁定，先重新获取定位再锁定"
                           : "清理后放回锁定快照",
                       isOn: binding(app, \.lockEnabled))
+            toggleRow(title: "获取最新定位后自动锁定",
+                      subtitle: "后台自动锁，不用切回本 App",
+                      isOn: binding(app, \.autoLockAfterClear))
             toggleRow(title: "禁止应用改写缓存",
                       subtitle: "只读锁定，个别应用可能报错",
                       isOn: binding(app, \.freezeWrites))
@@ -420,9 +467,9 @@ struct AppsPage: View {
         guard let action = confirmAction else { return "" }
         switch action {
         case .clearAndLaunch(let app):
-            return "请先确认 \(app.displayName) 已从后台划掉。清理会先备份再删除它的定位缓存文件（不动登录态），然后打开它重新获取定位。"
+            return "清理会先备份再删除 \(app.displayName) 的定位缓存文件（不动登录态），然后打开它重新获取最新定位，写好缓存后本 App 在后台自动锁定，不用切回来。若它正开着，先划掉它再清理效果最好。"
         case .lock(let app):
-            return "请先确认 \(app.displayName) 已重新获取到想要的定位，并已从后台划掉。现在会把它的定位缓存快照锁定存档。"
+            return "确认 \(app.displayName) 已重新获取到想要的定位后，现在会把它的定位缓存快照锁定存档，不用重启。"
         case .unlock(let app):
             return "会解除 \(app.displayName) 的只读锁定并删除锁定快照，之后它可以自由重新获取定位。"
         case .restore(let app):

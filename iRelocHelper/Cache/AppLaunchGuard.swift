@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import UIKit
+import CoreLocation
 
 // MARK: - 指定应用定位缓存守卫
 //
@@ -35,12 +36,54 @@ struct GuardedApp: Identifiable, Codable, Equatable {
     var lockEnabled: Bool = true
     /// 禁止应用改写缓存（只读+不可变，实验性）
     var freezeWrites: Bool = false
+    /// 清理并启动、获取到最新定位后自动锁定缓存（不用划掉重开）
+    var autoLockAfterClear: Bool = true
     var lastClearedAt: Date?
     var lockedAt: Date?
     /// 最近一次清理的备份目录（可还原）
     var lastBackupPath: String?
     /// 已锁定快照包含的相对路径（解锁时用）
     var lockedRelativePaths: [String] = []
+
+    // 容错解码：以后加新字段，旧版本存的已选应用也不会丢。
+    enum CodingKeys: String, CodingKey {
+        case bundleID, displayName, clearOnLaunch, lockEnabled, freezeWrites
+        case autoLockAfterClear, lastClearedAt, lockedAt, lastBackupPath
+        case lockedRelativePaths
+    }
+
+    init(bundleID: String, displayName: String,
+         clearOnLaunch: Bool = true, lockEnabled: Bool = true,
+         freezeWrites: Bool = false, autoLockAfterClear: Bool = true,
+         lastClearedAt: Date? = nil, lockedAt: Date? = nil,
+         lastBackupPath: String? = nil, lockedRelativePaths: [String] = []) {
+        self.bundleID = bundleID
+        self.displayName = displayName
+        self.clearOnLaunch = clearOnLaunch
+        self.lockEnabled = lockEnabled
+        self.freezeWrites = freezeWrites
+        self.autoLockAfterClear = autoLockAfterClear
+        self.lastClearedAt = lastClearedAt
+        self.lockedAt = lockedAt
+        self.lastBackupPath = lastBackupPath
+        self.lockedRelativePaths = lockedRelativePaths
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bundleID = try c.decode(String.self, forKey: .bundleID)
+        displayName = try c.decode(String.self, forKey: .displayName)
+        clearOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .clearOnLaunch) ?? true
+        lockEnabled = try c.decodeIfPresent(Bool.self, forKey: .lockEnabled) ?? true
+        freezeWrites = try c.decodeIfPresent(Bool.self, forKey: .freezeWrites) ?? false
+        autoLockAfterClear = try c.decodeIfPresent(
+            Bool.self, forKey: .autoLockAfterClear) ?? true
+        lastClearedAt = try c.decodeIfPresent(Date.self, forKey: .lastClearedAt)
+        lockedAt = try c.decodeIfPresent(Date.self, forKey: .lockedAt)
+        lastBackupPath = try c.decodeIfPresent(String.self, forKey: .lastBackupPath)
+        lockedRelativePaths = try c.decodeIfPresent(
+            [String].self, forKey: .lockedRelativePaths) ?? []
+    }
 
     var targetApp: TargetApp {
         TargetApp(bundleID: bundleID, displayName: displayName, containerUUID: nil)
@@ -77,7 +120,7 @@ enum KnownApps {
     }
 }
 
-final class AppLaunchGuard: ObservableObject {
+final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published private(set) var guarded: [GuardedApp] = []
     @Published private(set) var scannedApps: [TargetApp] = []
     @Published private(set) var isBusy = false
@@ -85,16 +128,47 @@ final class AppLaunchGuard: ObservableObject {
     @Published private(set) var statusMessage: String?
     @Published private(set) var previewBundleID: String?
     @Published private(set) var previewLines: [String] = []
+    /// 待自动锁定的应用（清理并启动后等待它获取最新定位并写缓存）。
+    /// 切回本 App 时自动快照锁定，不用重启手机、不用划掉重开目标应用。
+    @Published private(set) var pendingAutoLockBundleID: String?
+    @Published private(set) var pendingAutoLockSince: Date?
+    private var autoLockAttempts = 0
+    /// 清理后至少等这么久再自动锁定，给目标应用获取定位+写缓存的时间。
+    static let autoLockMinWaitSeconds: TimeInterval = 20
 
     private static let storageKey = "appLaunchGuard.guarded.v1"
+    private static let pendingKey = "appLaunchGuard.pendingAutoLock.v1"
     private let provider = WorseQueryAccess()
     private lazy var cleaner = CacheCleaner(provider: provider)
     private let queue = DispatchQueue(label: "appLaunchGuard.work", qos: .userInitiated)
+    /// 后台保活定位：待自动锁定期间靠后台定位更新让本 App 不被系统
+    /// 挂起，这样不用切回本 App 也能在后台等目标应用写好最新缓存
+    /// 并自动锁定。锁定完成/取消后立即停，不长期耗电。
+    /// 前提：定位权限为「始终」且 Info.plist 有 location 后台模式
+    /// （已声明）。只有「使用期间」权限时后台会被挂起，退回
+    /// 切回本 App 时自动锁定的兜底路径。
+    private let keepAliveManager = CLLocationManager()
+    private var autoLockTimer: DispatchSourceTimer?
+    @Published private(set) var locationAuthorization: CLAuthorizationStatus = .notDetermined
+    var canLockInBackground: Bool { locationAuthorization == .authorizedAlways }
 
-    init() {
+    override init() {
+        super.init()
+        keepAliveManager.delegate = self
+        locationAuthorization = keepAliveManager.authorizationStatus
         if let data = UserDefaults.standard.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode([GuardedApp].self, from: data) {
             guarded = decoded
+        }
+        if let pending = UserDefaults.standard
+            .dictionary(forKey: Self.pendingKey),
+           let bundleID = pending["bundleID"] as? String,
+           let since = pending["since"] as? Date {
+            pendingAutoLockBundleID = bundleID
+            pendingAutoLockSince = since
+        }
+        if pendingAutoLockBundleID != nil {
+            startBackgroundKeepAlive(requestAlways: false)
         }
         // 先用上次枚举缓存的容器映射填充可选列表，打开页面不用等扫描。
         if let map = UserDefaults.standard
@@ -209,13 +283,14 @@ final class AppLaunchGuard: ObservableObject {
     }
 
     /// 锁定当前定位缓存：快照存档；开启禁止改写时同时冻结原件。
-    func performLockSnapshot(_ app: GuardedApp) throws -> Int {
+    func performLockSnapshot(_ app: GuardedApp,
+                             freeze: Bool? = nil) throws -> Int {
         defer { provider.releaseActive() }
         let snapshotDir = snapshotDirectory(for: app.bundleID)
         try? FileManager.default.removeItem(at: snapshotDir)
         let manifest = try cleaner.snapshot(
             for: app.targetApp, snapshotDirectory: snapshotDir)
-        if app.freezeWrites, !manifest.entries.isEmpty {
+        if (freeze ?? app.freezeWrites), !manifest.entries.isEmpty {
             _ = try cleaner.lockFilesReadOnly(
                 relativePaths: manifest.entries.map(\.relativePath),
                 for: app.targetApp)
@@ -310,6 +385,11 @@ final class AppLaunchGuard: ObservableObject {
                 resultText = "已清理 \(result.deletedCount) 个定位缓存文件（已备份，可还原）。"
                 if result.restoredLockedCount > 0 {
                     resultText += "已放回锁定缓存 \(result.restoredLockedCount) 个文件，启动后看到的是锁定位置。"
+                } else if app.lockEnabled && app.autoLockAfterClear {
+                    DispatchQueue.main.async {
+                        self.setPendingAutoLock(bundleID: app.bundleID)
+                    }
+                    resultText += "它打开后会重新获取最新定位；本 App 会在后台等它写好缓存并自动锁定，你不用切回来、不用重启、不用划掉重开。"
                 } else {
                     resultText += "启动后它会重新获取当前定位。"
                 }
@@ -366,6 +446,113 @@ final class AppLaunchGuard: ObservableObject {
             guard let self else { return "" }
             let count = try self.performRestoreBackup(app)
             return "已把 \(app.displayName) 的 \(count) 个缓存文件还原到清理前。"
+        }
+    }
+
+    // MARK: 自动锁定最新缓存（不用重启、不用划掉重开）
+
+    private func setPendingAutoLock(bundleID: String) {
+        pendingAutoLockBundleID = bundleID
+        pendingAutoLockSince = Date()
+        autoLockAttempts = 0
+        UserDefaults.standard.set(
+            ["bundleID": bundleID, "since": Date()] as [String: Any],
+            forKey: Self.pendingKey)
+        startBackgroundKeepAlive(requestAlways: true)
+    }
+
+    /// 开后台定位保活 + 定时检查。requestAlways 为 true 时（用户刚点
+    /// 清理并启动、前台操作）顺带申请「始终」定位权限；系统可能
+    /// 稍后才弹窗，用户在设置里改成「始终」也一样生效。
+    private func startBackgroundKeepAlive(requestAlways: Bool) {
+        keepAliveManager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        keepAliveManager.distanceFilter = kCLDistanceFilterNone
+        keepAliveManager.pausesLocationUpdatesAutomatically = false
+        keepAliveManager.allowsBackgroundLocationUpdates = true
+        keepAliveManager.showsBackgroundLocationIndicator = true
+        locationAuthorization = keepAliveManager.authorizationStatus
+        if requestAlways,
+           locationAuthorization == .notDetermined
+            || locationAuthorization == .authorizedWhenInUse {
+            keepAliveManager.requestAlwaysAuthorization()
+        }
+        keepAliveManager.startUpdatingLocation()
+        autoLockTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler { [weak self] in
+            self?.checkPendingAutoLock()
+        }
+        timer.resume()
+        autoLockTimer = timer
+    }
+
+    private func stopBackgroundKeepAlive() {
+        autoLockTimer?.cancel()
+        autoLockTimer = nil
+        keepAliveManager.stopUpdatingLocation()
+    }
+
+    // CLLocationManagerDelegate：读数本身不用，更新事件就是保活心跳。
+    func locationManager(_ manager: CLLocationManager,
+                         didUpdateLocations locations: [CLLocation]) {}
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        locationAuthorization = manager.authorizationStatus
+    }
+
+    func cancelPendingAutoLock() {
+        pendingAutoLockBundleID = nil
+        pendingAutoLockSince = nil
+        autoLockAttempts = 0
+        UserDefaults.standard.removeObject(forKey: Self.pendingKey)
+        stopBackgroundKeepAlive()
+    }
+
+    /// 切回本 App / 停留在应用页时调用：等待时间够了就自动把目标
+    /// 应用刚写好的最新定位缓存快照锁定。目标应用还在后台运行也
+    /// 没关系，快照只是复制文件；禁止改写的冻结不在这一步做，
+    /// 等下次清理并启动时再冻结，避免它正运行时写缓存报错。
+    /// 快照为空（它还没写缓存）时保留待锁定，稍后自动重试，
+    /// 最多试 6 次，之后提示手动锁定。
+    func checkPendingAutoLock(force: Bool = false) {
+        guard !isBusy,
+              let bundleID = pendingAutoLockBundleID,
+              let since = pendingAutoLockSince,
+              let app = guarded.first(where: { $0.bundleID == bundleID })
+        else { return }
+        let waited = Date().timeIntervalSince(since)
+        guard force || waited >= Self.autoLockMinWaitSeconds else { return }
+        if autoLockAttempts >= 6 {
+            cancelPendingAutoLock()
+            statusMessage = "\(app.displayName) 自动锁定多次没成功，先停了。确认它位置对了之后，点「锁定当前缓存」手动锁一次。"
+            return
+        }
+        autoLockAttempts += 1
+        let attempt = autoLockAttempts
+        run(label: "正在自动锁定 \(app.displayName) 的最新定位缓存…") {
+            [weak self] in
+            guard let self else { return "" }
+            let count = try self.performLockSnapshot(app, freeze: false)
+            if count == 0 {
+                if attempt >= 6 {
+                    DispatchQueue.main.async { self.cancelPendingAutoLock() }
+                    return "\(app.displayName) 一直没写出可锁定的定位缓存文件，自动锁定先停了。你确认它位置对了之后，点「锁定当前缓存」手动锁一次。"
+                }
+                return "\(app.displayName) 还没把最新定位写进缓存，稍等一会儿切回来会自动再试（第 \(attempt) 次）。"
+            }
+            let paths = (try? self.cleaner.loadManifest(
+                from: self.snapshotDirectory(for: app.bundleID)))?
+                .entries.map(\.relativePath) ?? []
+            DispatchQueue.main.async {
+                self.mutate(bundleID: app.bundleID) {
+                    $0.lockedAt = Date()
+                    $0.lockEnabled = true
+                    $0.lockedRelativePaths = paths
+                }
+                self.cancelPendingAutoLock()
+            }
+            return "已在后台自动锁定 \(app.displayName) 获取到的最新定位缓存（\(count) 个文件），不用切回本 App、不用重启。以后每次清理并启动都会放回这份锁定缓存。"
         }
     }
 
