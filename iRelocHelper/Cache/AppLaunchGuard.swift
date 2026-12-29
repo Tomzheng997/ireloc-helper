@@ -177,6 +177,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
         super.init()
         keepAliveManager.delegate = self
         locationAuthorization = keepAliveManager.authorizationStatus
+        provider.onLog = { [weak self] message in self?.log(message) }
         if let data = UserDefaults.standard.data(forKey: Self.logsKey),
            let decoded = try? JSONDecoder().decode([GuardLogEntry].self, from: data) {
             logs = decoded
@@ -252,6 +253,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
         } else {
             log("❌ App Group 容器不存在：清理/预览/锁定都够不到别的应用。重装时在 AltLoad 的 Entitlements 里只开 App Groups（应用组）这一项，其他保持关闭，再覆盖安装")
         }
+        log(provider.probeEscape())
         log("定位权限：\(authorizationText)（后台自动锁定需要「始终」）")
         log("已选应用 \(guarded.count) 个：\(guarded.map(\.displayName).joined(separator: "、"))")
         log("容器映射缓存 \(scannedApps.count) 个应用")
@@ -576,6 +578,7 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
         keepAliveManager.allowsBackgroundLocationUpdates = true
         keepAliveManager.showsBackgroundLocationIndicator = true
         locationAuthorization = keepAliveManager.authorizationStatus
+        provider.onLog = { [weak self] message in self?.log(message) }
         if let data = UserDefaults.standard.data(forKey: Self.logsKey),
            let decoded = try? JSONDecoder().decode([GuardLogEntry].self, from: data) {
             logs = decoded

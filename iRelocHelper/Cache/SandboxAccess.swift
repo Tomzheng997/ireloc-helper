@@ -91,6 +91,9 @@ final class WorseQueryAccess: SandboxAccessProvider {
     private static let cacheKey = "worseQuery.containerMap.v1"
     private static let containersRoot = "/var/mobile/Containers/Data/Application"
 
+    /// 诊断日志回调（应用页日志），枚举每一步都记下来
+    var onLog: ((String) -> Void)?
+
     /// 当前已消费、未释放的扩展句柄（同一时间只持一个）
     private var activeHandle: Int64 = -255
     private var activePath: String?
@@ -217,24 +220,87 @@ final class WorseQueryAccess: SandboxAccessProvider {
         guard hasAppGroupContainer else {
             throw SandboxError.accessDenied(path: "App Group \(effectiveAppGroup) 容器不存在")
         }
-        let baseline = try baselineInode()
-        let children = pathleak(Self.containersRoot, baseline) ?? []
+        let started = Date()
+        // 先试父目录扩展直列（快）；上游说 27.x 只有 AppGroup/System
+        // 能拿到父目录扩展，Data/Application 多半不行，失败再走 pathleak。
+        var children = parentDirectoryChildren()
+        if children.isEmpty {
+            let baseline = try baselineInode()
+            onLog?("枚举容器：父目录直列没拿到，改用 inode 扫描（上限 \(baseline)），可能要一两分钟")
+            children = pathleak(Self.containersRoot, baseline) ?? []
+        }
+        onLog?("枚举容器：扫到 \(children.count) 个容器目录，耗时 \(Int(Date().timeIntervalSince(started))) 秒")
         var apps: [TargetApp] = []
         var map: [String: String] = [:]
+        var consumeOK = 0
+        var identifierOK = 0
+        var firstError: String?
         for path in children {
             // 逐个消费扩展读 bundle ID，读完即释放，保持单句柄
-            guard (try? consumeExtension(path: path)) != nil else { continue }
+            do {
+                try consumeExtension(path: path)
+            } catch {
+                if firstError == nil { firstError = error.localizedDescription }
+                continue
+            }
+            consumeOK += 1
             let bundleID = containerIdentifier(atPath: path)
             releaseActive()
             guard let bundleID, !bundleID.isEmpty else { continue }
+            identifierOK += 1
             let uuid = (path as NSString).lastPathComponent
             apps.append(TargetApp(bundleID: bundleID,
                                   displayName: bundleID,
                                   containerUUID: uuid))
             map[bundleID] = path
         }
+        onLog?("枚举容器：扩展消费成功 \(consumeOK)/\(children.count)，读到 bundle ID \(identifierOK) 个")
+        if let firstError {
+            onLog?("枚举容器：第一个失败原因：\(firstError)")
+        }
+        if !apps.isEmpty {
+            let sample = apps.prefix(8).map(\.bundleID).joined(separator: ", ")
+            onLog?("枚举容器：识别到的应用示例：\(sample)")
+        }
         if !map.isEmpty { saveContainerMap(map) }
         return apps.sorted { $0.bundleID < $1.bundleID }
+    }
+
+    /// 父目录扩展直列容器目录；拿不到扩展或列不出返回空。
+    private func parentDirectoryChildren() -> [String] {
+        do {
+            try consumeExtension(path: Self.containersRoot)
+        } catch {
+            onLog?("枚举容器：父目录扩展没拿到（\(error.localizedDescription)）")
+            return []
+        }
+        defer { releaseActive() }
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: URL(fileURLWithPath: Self.containersRoot, isDirectory: true),
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles])) ?? []
+        let dirs = urls.filter {
+            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+        }.map(\.path)
+        if !dirs.isEmpty {
+            onLog?("枚举容器：父目录直列拿到 \(dirs.count) 个容器目录")
+        }
+        return dirs
+    }
+
+    /// 自检探针：对 AppGroup 父目录消费一次扩展并直列，
+    /// 验证 worse_query 本身在当前系统上是否还通。
+    func probeEscape() -> String {
+        let parent = "/var/mobile/Containers/Shared/AppGroup"
+        do {
+            try consumeExtension(path: parent)
+        } catch {
+            return "❌ worse_query 探针失败：\(error.localizedDescription)（错误码 -5/-6 多半是系统已封这条路线）"
+        }
+        defer { releaseActive() }
+        let count = (try? FileManager.default.contentsOfDirectory(
+            atPath: parent))?.count ?? -1
+        return "✅ worse_query 探针通过：AppGroup 父目录可列（\(count) 项），逃逸路线还通"
     }
 
     // MARK: 辅助
