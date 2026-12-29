@@ -221,9 +221,34 @@ final class WorseQueryAccess: SandboxAccessProvider {
             throw SandboxError.accessDenied(path: "App Group \(effectiveAppGroup) 容器不存在")
         }
         let started = Date()
-        // 先试父目录扩展直列（快）；上游说 27.x 只有 AppGroup/System
-        // 能拿到父目录扩展，Data/Application 多半不行，失败再走 pathleak。
-        var children = parentDirectoryChildren()
+        // 快路一：LaunchServices 直接给 bundle ID -> 容器路径。
+        // 部分 iOS 版本上 fsgetpath 只能解析自己文件，inode 慢扫
+        // 扫多久都是 0（2026-12-30 真机实证），所以先走这条。
+        var lsSummary: NSString?
+        if let lsMap = containerListFromLaunchServices(&lsSummary),
+           lsMap.count > 1 {
+            if let lsSummary { onLog?("枚举容器：\(lsSummary)") }
+            var apps: [TargetApp] = []
+            var map: [String: String] = [:]
+            for (path, bundleID) in lsMap {
+                apps.append(TargetApp(
+                    bundleID: bundleID, displayName: bundleID,
+                    containerUUID: (path as NSString).lastPathComponent))
+                map[bundleID] = path
+            }
+            saveContainerMap(map)
+            onLog?("枚举容器：LaunchServices 识别到 \(apps.count) 个应用，不用慢扫")
+            return apps.sorted { $0.bundleID < $1.bundleID }
+        }
+        if let lsSummary { onLog?("枚举容器：\(lsSummary)，改试容器管理器") }
+        // 快路二：容器管理器查询列路径，再逐个读 identifier。
+        var mcmSummary: NSString?
+        var children = containerListFromContainerManager(&mcmSummary) ?? []
+        if let mcmSummary { onLog?("枚举容器：\(mcmSummary)") }
+        // 兜底：父目录扩展直列，再不行 inode 慢扫。
+        if children.isEmpty {
+            children = parentDirectoryChildren()
+        }
         if children.isEmpty {
             let baseline = try baselineInode()
             onLog?("枚举容器：父目录直列没拿到，改用 inode 扫描（上限 \(baseline)），可能要一两分钟")
