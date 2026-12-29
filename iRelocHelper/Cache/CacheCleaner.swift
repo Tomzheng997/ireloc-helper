@@ -348,7 +348,8 @@ struct CacheCleaner {
         var isDirectory: ObjCBool = false
         guard fileManager.fileExists(atPath: container.path, isDirectory: &isDirectory),
               isDirectory.boolValue else {
-            throw SandboxError.containerNotFound(bundleID: app.bundleID)
+            throw SandboxError.accessDenied(
+                path: "容器扩展已消费但读不到目录：\(container.path)")
         }
         return container
     }

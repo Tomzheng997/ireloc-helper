@@ -7,10 +7,11 @@
 #import <dlfcn.h>
 #import <objc/message.h>
 
-// 路径统一成 /var/... 形式（系统常给 /private/var/...）
+// 路径统一成 /private/var/... 形式：沙盒扩展认这个写法，
+// /var/... 消费成功后 fileExists 仍会报不存在（2026-12-30 真机实证）
 static NSString *normalizePath(NSString *path) {
-    if ([path hasPrefix:@"/private/var/"]) {
-        return [path substringFromIndex:8];
+    if ([path hasPrefix:@"/var/"]) {
+        return [@"/private" stringByAppendingString:path];
     }
     return path;
 }
@@ -98,7 +99,7 @@ containerListFromContainerManager(NSString **summary) {
         if (summary) *summary = @"容器管理器查询接口不可用";
         return nil;
     }
-    NSString *root = @"/var/mobile/Containers/Data/Application";
+    NSString *root = @"/private/var/mobile/Containers/Data/Application";
     NSMutableSet<NSString *> *found = [NSMutableSet new];
     NSMutableArray<NSString *> *perClass = [NSMutableArray new];
     // 类别编号不靠猜：1..14 全问一遍，按父目录筛数据容器

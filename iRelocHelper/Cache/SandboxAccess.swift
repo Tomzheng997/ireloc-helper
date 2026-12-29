@@ -89,7 +89,7 @@ final class WorseQueryAccess: SandboxAccessProvider {
 
     static let declaredAppGroup = "group.com.zailang.irelochelper"
     private static let cacheKey = "worseQuery.containerMap.v1"
-    private static let containersRoot = "/var/mobile/Containers/Data/Application"
+    private static let containersRoot = "/private/var/mobile/Containers/Data/Application"
 
     /// 诊断日志回调（应用页日志），枚举每一步都记下来
     var onLog: ((String) -> Void)?
@@ -169,7 +169,7 @@ final class WorseQueryAccess: SandboxAccessProvider {
         if activeHandle > 0, activePath == path { return activeHandle }
         releaseActive()
         // iOS 26 上 AppGroup 父目录需要 alt_flags；27 起不用（上游 PoC 逻辑）
-        let altFlags = path.contains("/var/mobile/Containers/Shared/AppGroup")
+        let altFlags = path.contains("Containers/Shared/AppGroup")
             && ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
         // create_dir=true 只跳过 lstat 存在性检查：沙盒里 lstat 别的应用
         // 容器会被拒（-255），GestaltX 也恒传 true。路径来自 LS 数据库，
@@ -195,7 +195,9 @@ final class WorseQueryAccess: SandboxAccessProvider {
 
     func containerURL(forBundleID bundleID: String) throws -> URL {
         // 先走缓存映射直达，避免每次全量 inode 扫描
-        if let cached = cachedContainerMap()[bundleID] {
+        if let cachedRaw = cachedContainerMap()[bundleID] {
+            let cached = cachedRaw.hasPrefix("/var/")
+                ? "/private" + cachedRaw : cachedRaw
             do {
                 try consumeExtension(path: cached)
                 return URL(fileURLWithPath: cached, isDirectory: true)
@@ -337,7 +339,7 @@ final class WorseQueryAccess: SandboxAccessProvider {
     /// 自检探针：对 AppGroup 父目录消费一次扩展并直列，
     /// 验证 worse_query 本身在当前系统上是否还通。
     func probeEscape() -> String {
-        let parent = "/var/mobile/Containers/Shared/AppGroup"
+        let parent = "/private/var/mobile/Containers/Shared/AppGroup"
         do {
             try consumeExtension(path: parent)
         } catch {
