@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-// MARK: - 隐私模式强重置（与普通定位清理完全分开）
+// MARK: - 隐私模式强重置 / 清除全部数据（与普通定位清理完全分开）
 //
 // 用途：用户明确要求时，把目标 App 容器内的缓存/偏好/会话/Cookie
 // 等文件整体清掉，让它尽量像刚装上一样重新开始，用于隐私保护。
@@ -14,6 +14,11 @@ import Darwin
 //   界面必须二次确认并明说。
 //
 // 边界（如实说明，不宣称等于新手机）：
+// - 两档共用同一套先备份后删机制：隐私重置清缓存/偏好/会话
+//   （Documents 可选）；清除全部数据清容器内全部普通文件，
+//   接近刚安装，但 iOS 的系统权限（TCC）、钥匙串、IDFV、
+//   DeviceCheck 不在容器里，清全部数据也清不掉，与安卓
+//   「清除存储」不完全一致，权限弹窗可能不会重新出现。
 // - 只删目标 App 数据容器内的普通文件。IDFV、钥匙串、
 //   DeviceCheck / App Attest、机型与系统版本等系统接口层标识
 //   清不掉；账号、IP、Wi-Fi 等旁证也不在本模块范围。
@@ -60,6 +65,8 @@ struct PrivacyPreview {
     var skippedCount: Int
     var skippedBytes: Int64
     var includeDocuments: Bool
+    /// true = 清除全部数据（容器全清），false = 隐私重置
+    var clearAll: Bool = false
 
     var lines: [String] {
         var result: [String] = []
@@ -71,7 +78,9 @@ struct PrivacyPreview {
         result.append(
             "合计将清 \(totalCount) 个文件，"
             + PrivacyReset.formatBytes(totalBytes)
-            + "（含登录态、Cookie、会话，会退出登录）")
+            + (clearAll
+               ? "（容器全部数据：登录态、文档、下载、数据库、设置全清，接近刚安装）"
+               : "（含登录态、Cookie、会话，会退出登录）"))
         if skippedCount > 0 {
             result.append(
                 "跳过 \(skippedCount) 个文件（约 "
@@ -79,7 +88,9 @@ struct PrivacyPreview {
                 + "）：符号链接、超过单文件上限、容器元数据或读不到的"
                 + "文件不会删，清完也不是绝对干净。")
         }
-        if !includeDocuments {
+        if clearAll {
+            result.append("只保留容器元数据和空目录结构。系统权限（定位/相册等 TCC）、钥匙串、IDFV、DeviceCheck 不在容器里，清不掉，权限弹窗可能不会重新出现——与安卓清除存储不完全一致。")
+        } else if !includeDocuments {
             result.append("Documents 未包含在内（开关默认关），本地文档和下载会保留。")
         }
         return result
@@ -138,10 +149,15 @@ struct PrivacyReset {
     // MARK: 预览（只列不删）
 
     func preview(for app: TargetApp,
-                 includeDocuments: Bool) throws -> PrivacyPreview {
+                 includeDocuments: Bool,
+                 clearAll: Bool = false) throws -> PrivacyPreview {
         let container = try validatedContainer(for: app)
-        let scan = scanFiles(in: container, includeDocuments: includeDocuments)
-        return makePreview(from: scan, includeDocuments: includeDocuments)
+        let scan = scanFiles(in: container,
+                             includeDocuments: includeDocuments,
+                             clearAll: clearAll)
+        return makePreview(from: scan,
+                           includeDocuments: includeDocuments,
+                           clearAll: clearAll)
     }
 
     // MARK: 强重置（先全部备份，再删除）
@@ -153,9 +169,12 @@ struct PrivacyReset {
     @discardableResult
     func reset(for app: TargetApp,
                includeDocuments: Bool,
-               backupDirectory: URL) throws -> PrivacyResetResult {
+               backupDirectory: URL,
+               clearAll: Bool = false) throws -> PrivacyResetResult {
         let container = try validatedContainer(for: app)
-        let scan = scanFiles(in: container, includeDocuments: includeDocuments)
+        let scan = scanFiles(in: container,
+                             includeDocuments: includeDocuments,
+                             clearAll: clearAll)
         let candidates = scan.files
         let totalBytes = candidates.reduce(Int64(0)) { $0 + $1.fileSize }
 
@@ -322,20 +341,32 @@ struct PrivacyReset {
     /// - 容器元数据文件永不收；
     /// - 超过单文件上限的跳过并计数，预览/结果如实报告。
     private func scanFiles(in container: URL,
-                           includeDocuments: Bool) -> ScanResult {
+                           includeDocuments: Bool,
+                           clearAll: Bool = false) -> ScanResult {
         var result = ScanResult()
         let keys: [URLResourceKey] = [
             .isRegularFileKey, .isDirectoryKey,
             .isSymbolicLinkKey, .fileSizeKey,
         ]
-        for root in Self.roots(includeDocuments: includeDocuments) {
-            let rootURL = container.appendingPathComponent(root, isDirectory: true)
+        // 隐私重置只扫指定子目录；清除全部数据扫整个容器，
+        // 分组按顶层目录（Documents / Library / tmp / 根目录文件）。
+        let scanRoots: [(label: String, url: URL)] = clearAll
+            ? [(label: "容器全部", url: container)]
+            : Self.roots(includeDocuments: includeDocuments).map {
+                (label: $0,
+                 url: container.appendingPathComponent($0, isDirectory: true))
+            }
+        for scanRoot in scanRoots {
+            let rootURL = scanRoot.url
             // 根目录本身是符号链接时不跟随，整棵跳过。
-            let rootValues = try? rootURL.resourceValues(
-                forKeys: [.isSymbolicLinkKey])
-            if rootValues?.isSymbolicLink == true {
-                result.skippedCount += 1
-                continue
+            // （清除全部数据时根就是容器本身，已校验存在。）
+            if !clearAll {
+                let rootValues = try? rootURL.resourceValues(
+                    forKeys: [.isSymbolicLinkKey])
+                if rootValues?.isSymbolicLink == true {
+                    result.skippedCount += 1
+                    continue
+                }
             }
             guard fileManager.fileExists(atPath: rootURL.path),
                   let enumerator = fileManager.enumerator(
@@ -372,10 +403,19 @@ struct PrivacyReset {
                 }
                 let relativePath = String(
                     standardized.path.dropFirst(container.path.count + 1))
+                let groupLabel: String
+                if clearAll {
+                    let top = relativePath.split(separator: "/").first
+                        .map(String.init) ?? relativePath
+                    groupLabel = relativePath.contains("/")
+                        ? top : "容器根目录文件"
+                } else {
+                    groupLabel = scanRoot.label
+                }
                 result.files.append(ScannedFile(
                     url: standardized,
                     relativePath: relativePath,
-                    root: root,
+                    root: groupLabel,
                     fileSize: size))
             }
         }
@@ -384,9 +424,19 @@ struct PrivacyReset {
     }
 
     private func makePreview(from scan: ScanResult,
-                             includeDocuments: Bool) -> PrivacyPreview {
+                             includeDocuments: Bool,
+                             clearAll: Bool = false) -> PrivacyPreview {
         var groups: [PrivacyPreview.Group] = []
-        for root in Self.roots(includeDocuments: includeDocuments) {
+        // 清除全部数据按顶层目录分组（顺序固定，根目录文件最后）；
+        // 隐私重置按清理子目录分组。
+        let groupOrder = clearAll
+            ? ["Documents", "Library", "tmp", "容器根目录文件"]
+                + Array(Set(scan.files.map(\.root)))
+                    .filter { !["Documents", "Library", "tmp",
+                                "容器根目录文件"].contains($0) }
+                    .sorted()
+            : Self.roots(includeDocuments: includeDocuments)
+        for root in groupOrder {
             let inRoot = scan.files.filter { $0.root == root }
             guard !inRoot.isEmpty else { continue }
             groups.append(PrivacyPreview.Group(
@@ -400,7 +450,8 @@ struct PrivacyReset {
             totalBytes: scan.files.reduce(Int64(0)) { $0 + $1.fileSize },
             skippedCount: scan.skippedCount,
             skippedBytes: scan.skippedBytes,
-            includeDocuments: includeDocuments)
+            includeDocuments: includeDocuments,
+            clearAll: clearAll)
     }
 
     private func freeBytes(at url: URL) -> Int64 {
