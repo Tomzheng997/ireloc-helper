@@ -1,34 +1,78 @@
 import SwiftUI
 import CoreLocation
 
-/// 主界面：大字号、高对比，为视力障碍用户设计。
-/// 一眼看清三件事：现在定位在哪、来源是什么标记、锁没锁上。
+/// 主界面：LSPosed 管理器式 Material 3 模板风格。
+/// 一组一卡、图标 + 标题 + 灰色副标题列表行、底部悬浮岛胶囊导航、
+/// 深浅色跟随系统；字号比模板大一号，方便视力障碍用户阅读。
 struct ContentView: View {
     @EnvironmentObject private var monitor: LocationMonitor
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var vpn = VPNManager()
 
+    @State private var tab: Tab = .home
     @State private var latitudeText = ""
     @State private var longitudeText = ""
     @State private var nameText = ""
     @State private var isGCJ02 = false
     @State private var inputError: String?
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                statusBlock
-                currentLocationSection
-                targetInputSection
-                controlButtons
-                vpnSection
-                if let message = monitor.lastErrorMessage {
-                    Text(message)
-                        .font(.title3)
-                        .foregroundColor(.red)
-                        .accessibilityLabel("错误提示：\(message)")
-                }
+    enum Tab: String, CaseIterable {
+        case home = "首页"
+        case target = "目标"
+        case vpn = "拦截"
+
+        var icon: String {
+            switch self {
+            case .home: return "house.fill"
+            case .target: return "mappin.and.ellipse"
+            case .vpn: return "shield.fill"
             }
-            .padding(20)
+        }
+    }
+
+    // MARK: - Material 3 色板（跟随深浅色）
+
+    private var primary: Color {
+        colorScheme == .dark
+            ? Color(red: 0.72, green: 0.78, blue: 1.0)
+            : Color(red: 0.27, green: 0.35, blue: 0.85)
+    }
+    private var primaryContainer: Color {
+        colorScheme == .dark
+            ? Color(red: 0.20, green: 0.26, blue: 0.55)
+            : Color(red: 0.87, green: 0.90, blue: 1.0)
+    }
+    private var onPrimaryContainer: Color {
+        colorScheme == .dark ? .white : Color(red: 0.08, green: 0.12, blue: 0.38)
+    }
+    private var surface: Color { Color(.systemBackground) }
+    private var surfaceContainer: Color { Color(.secondarySystemBackground) }
+    private var surfaceContainerHigh: Color { Color(.tertiarySystemBackground) }
+    private var onSurfaceVariant: Color { Color(.secondaryLabel) }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            surface.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    topBar
+                    switch tab {
+                    case .home: homePage
+                    case .target: targetPage
+                    case .vpn: vpnPage
+                    }
+                    if let message = monitor.lastErrorMessage {
+                        Text(message)
+                            .font(.title3)
+                            .foregroundColor(.red)
+                            .accessibilityLabel("错误提示：\(message)")
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 120)
+            }
+            floatingIsland
         }
         .onAppear {
             prefillFromTarget()
@@ -38,25 +82,143 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 锁定状态大色块
+    // MARK: - 顶栏与悬浮岛导航
 
-    private var statusBlock: some View {
-        let info = statusInfo
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 14) {
-                Image(systemName: info.icon)
-                    .font(.system(size: 44, weight: .bold))
-                Text(info.title)
-                    .font(.system(size: 40, weight: .bold))
-            }
-            Text(info.detail)
-                .font(.title2)
+    private var topBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("iReloc 辅助")
+                .font(.system(size: 34, weight: .bold))
+            Text(statusInfo.detail)
+                .font(.title3)
+                .foregroundColor(onSurfaceVariant)
         }
-        .foregroundColor(info.foreground)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(20)
-        .background(info.background)
-        .cornerRadius(20)
+        .padding(.top, 8)
+    }
+
+    private var floatingIsland: some View {
+        HStack(spacing: 6) {
+            ForEach(Tab.allCases, id: \.self) { item in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { tab = item }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 20, weight: .semibold))
+                        if tab == item {
+                            Text(item.rawValue)
+                                .font(.system(size: 20, weight: .bold))
+                        }
+                    }
+                    .foregroundColor(tab == item ? onPrimaryContainer : onSurfaceVariant)
+                    .padding(.horizontal, tab == item ? 22 : 18)
+                    .frame(minHeight: 56)
+                    .background(tab == item ? primaryContainer : Color.clear)
+                    .clipShape(Capsule())
+                }
+                .accessibilityLabel(item.rawValue)
+                .accessibilityAddTraits(tab == item ? .isSelected : [])
+            }
+        }
+        .padding(8)
+        .background(surfaceContainerHigh.opacity(0.96))
+        .clipShape(Capsule())
+        .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
+        .padding(.bottom, 18)
+    }
+
+    // MARK: - 通用组件（一组一卡 + 列表行）
+
+    private func card<Content: View>(title: String? = nil,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let title {
+                Text(title)
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundColor(primary)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 18)
+                    .padding(.bottom, 6)
+            }
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(surfaceContainer)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+    }
+
+    private func row(icon: String, title: String, subtitle: String? = nil,
+                     value: String? = nil, valueColor: Color = .primary,
+                     showChevron: Bool = false) -> some View {
+        HStack(spacing: 16) {
+            Image(systemName: icon)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundColor(primary)
+                .frame(width: 48, height: 48)
+                .background(primaryContainer)
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 22, weight: .semibold))
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.title3)
+                        .foregroundColor(onSurfaceVariant)
+                }
+            }
+            Spacer()
+            if let value {
+                Text(value)
+                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                    .foregroundColor(valueColor)
+            }
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(onSurfaceVariant)
+            }
+        }
+        .padding(.horizontal, 20)
+        .frame(minHeight: 76)
+        .contentShape(Rectangle())
+    }
+
+    private var divider: some View {
+        Divider().padding(.leading, 84)
+    }
+
+    // MARK: - 首页
+
+    private var homePage: some View {
+        VStack(spacing: 20) {
+            statusCard
+            locationCard
+            actionsCard
+        }
+    }
+
+    private var statusCard: some View {
+        let info = statusInfo
+        return HStack(spacing: 18) {
+            Image(systemName: info.icon)
+                .font(.system(size: 34, weight: .bold))
+                .foregroundColor(info.foreground)
+                .frame(width: 72, height: 72)
+                .background(info.background)
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(info.title)
+                    .font(.system(size: 32, weight: .bold))
+                Text(info.detail)
+                    .font(.title3)
+                    .foregroundColor(onSurfaceVariant)
+            }
+            Spacer()
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(surfaceContainer)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(info.title)。\(info.detail)")
     }
@@ -82,7 +244,7 @@ struct ContentView: View {
                     "hourglass", .yellow, .black)
         case .noTarget:
             return ("未设目标",
-                    "填入目标坐标后开始判定锁定。",
+                    "到「目标」页填入坐标后开始判定锁定。",
                     "mappin.slash", .yellow, .black)
         case .unknown:
             return ("等待定位",
@@ -91,44 +253,60 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 当前定位
-
-    private var currentLocationSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("当前定位")
-                .font(.system(size: 30, weight: .bold))
-
+    private var locationCard: some View {
+        card(title: "当前定位") {
             if let reading = monitor.reading {
-                Text(String(format: "纬度 %.6f", reading.coordinate.latitude))
-                    .font(.system(size: 30, weight: .semibold, design: .monospaced))
-                Text(String(format: "经度 %.6f", reading.coordinate.longitude))
-                    .font(.system(size: 30, weight: .semibold, design: .monospaced))
-                Text("精度 ±\(Int(reading.horizontalAccuracy.rounded())) 米")
-                    .font(.title2)
-                Text("来源：\(sourceLabel(reading))")
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundColor(sourceColor(reading))
+                row(icon: "arrow.up.and.down", title: "纬度",
+                    value: String(format: "%.6f", reading.coordinate.latitude))
+                divider
+                row(icon: "arrow.left.and.right", title: "经度",
+                    value: String(format: "%.6f", reading.coordinate.longitude))
+                divider
+                row(icon: "scope", title: "精度",
+                    value: "±\(Int(reading.horizontalAccuracy.rounded())) 米")
+                divider
+                row(icon: "location.fill", title: "来源",
+                    value: sourceLabel(reading), valueColor: sourceColor(reading))
                 if let distance = monitor.distanceToTarget {
-                    Text("距目标 \(formatDistance(distance))")
-                        .font(.title2)
+                    divider
+                    row(icon: "ruler", title: "距目标", value: formatDistance(distance))
                 }
-                Text("更新时间 \(timeString(reading.timestamp))")
-                    .font(.title3)
-                    .foregroundColor(.secondary)
+                divider
+                row(icon: "clock", title: "更新时间", value: timeString(reading.timestamp))
             } else {
-                Text("暂无读数")
-                    .font(.system(size: 28, weight: .semibold))
-                Text(authorizationHint)
-                    .font(.title3)
-                    .foregroundColor(.secondary)
+                row(icon: "location.slash", title: "暂无读数", subtitle: authorizationHint)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var actionsCard: some View {
+        card(title: "操作") {
+            Button { startIReloc() } label: {
+                row(icon: "location.fill", title: "启动 iReloc",
+                    subtitle: "按目标坐标启动虚拟定位", showChevron: true)
+            }
+            .buttonStyle(.plain)
+            divider
+            Button { IRelocLink.stop() } label: {
+                row(icon: "location.slash.fill", title: "停止 iReloc",
+                    subtitle: "结束虚拟定位", showChevron: true)
+            }
+            .buttonStyle(.plain)
+            divider
+            Button {
+                if monitor.isMonitoring { monitor.stop() } else { monitor.start() }
+            } label: {
+                row(icon: monitor.isMonitoring ? "stop.circle.fill" : "play.circle.fill",
+                    title: monitor.isMonitoring ? "停止监测" : "开始监测",
+                    subtitle: "锁定与回弹判定", showChevron: true)
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private func sourceLabel(_ reading: LocationReading) -> String {
         if reading.isSimulatedBySoftware { return "软件模拟" }
-        if reading.isProducedByAccessory { return "外设产生（iReloc）" }
+        if reading.isProducedByAccessory { return "外设产生" }
         return "真实定位"
     }
 
@@ -149,134 +327,146 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 目标坐标输入
+    // MARK: - 目标页
 
-    private var targetInputSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("目标坐标")
-                .font(.system(size: 30, weight: .bold))
-
-            bigField(title: "纬度", text: $latitudeText,
-                     placeholder: "例如 31.230400", keyboard: .numbersAndPunctuation)
-            bigField(title: "经度", text: $longitudeText,
-                     placeholder: "例如 121.473700", keyboard: .numbersAndPunctuation)
-            bigField(title: "地点名称（可不填）", text: $nameText,
-                     placeholder: "例如 公司", keyboard: .default)
-
-            Toggle(isOn: $isGCJ02) {
-                Text("输入为 GCJ-02（高德/腾讯坐标）")
-                    .font(.title3)
-            }
-            .frame(minHeight: 56)
-
-            if let inputError {
-                Text(inputError)
-                    .font(.title3)
-                    .foregroundColor(.red)
-            }
-
-            HStack(spacing: 16) {
-                bigButton(title: "应用目标", icon: "mappin.and.ellipse", color: .blue) {
-                    applyTarget()
+    private var targetPage: some View {
+        VStack(spacing: 20) {
+            card(title: "目标坐标") {
+                VStack(spacing: 16) {
+                    filledField(title: "纬度", text: $latitudeText,
+                                placeholder: "例如 31.230400", keyboard: .numbersAndPunctuation)
+                    filledField(title: "经度", text: $longitudeText,
+                                placeholder: "例如 121.473700", keyboard: .numbersAndPunctuation)
+                    filledField(title: "地点名称（可不填）", text: $nameText,
+                                placeholder: "例如 公司", keyboard: .default)
                 }
-                bigButton(title: "清除目标", icon: "xmark.circle", color: .gray) {
+                .padding(20)
+                divider
+                HStack(spacing: 16) {
+                    Image(systemName: "map")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(primary)
+                        .frame(width: 48, height: 48)
+                        .background(primaryContainer)
+                        .clipShape(Circle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("GCJ-02 坐标")
+                            .font(.system(size: 22, weight: .semibold))
+                        Text("输入为高德/腾讯坐标时打开")
+                            .font(.title3)
+                            .foregroundColor(onSurfaceVariant)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $isGCJ02)
+                        .labelsHidden()
+                        .tint(primary)
+                }
+                .padding(.horizontal, 20)
+                .frame(minHeight: 76)
+                if let inputError {
+                    Text(inputError)
+                        .font(.title3)
+                        .foregroundColor(.red)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 16)
+                }
+            }
+            card {
+                Button {
+                    if applyTarget() != nil { tab = .home }
+                } label: {
+                    row(icon: "checkmark.circle.fill", title: "应用目标",
+                        subtitle: "保存并回到首页看锁定状态", showChevron: true)
+                }
+                .buttonStyle(.plain)
+                divider
+                Button {
                     inputError = nil
                     monitor.setTarget(nil)
+                } label: {
+                    row(icon: "xmark.circle", title: "清除目标",
+                        subtitle: "停止锁定判定", showChevron: true)
                 }
+                .buttonStyle(.plain)
             }
+            Text("启动 iReloc 后会跳到 iReloc 界面；切回本 App 即可看锁定状态。远距离模拟若迟迟不锁定，请手动关开一次系统定位服务。")
+                .font(.title3)
+                .foregroundColor(onSurfaceVariant)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func bigField(title: String, text: Binding<String>,
-                          placeholder: String, keyboard: UIKeyboardType) -> some View {
+    private func filledField(title: String, text: Binding<String>,
+                             placeholder: String, keyboard: UIKeyboardType) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
                 .font(.title3)
+                .foregroundColor(onSurfaceVariant)
             TextField(placeholder, text: text)
                 .font(.system(size: 26, design: .monospaced))
                 .keyboardType(keyboard)
                 .autocorrectionDisabled(true)
                 .textInputAutocapitalization(.never)
-                .frame(minHeight: 60)
-                .padding(.horizontal, 14)
-                .background(Color(.secondarySystemBackground))
-                .cornerRadius(14)
+                .frame(minHeight: 64)
+                .padding(.horizontal, 16)
+                .background(surfaceContainerHigh)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityLabel(title)
         }
     }
 
-    // MARK: - VPN 拦截定位核验
+    // MARK: - 拦截页（VPN）
 
-    private var vpnSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("VPN 拦截定位核验")
-                .font(.system(size: 30, weight: .bold))
-            Text(vpn.statusText)
-                .font(.title2)
-                .foregroundColor(vpn.isOn ? .green : .secondary)
-            Text("只拦截 gs-loc 定位核验域名防回弹，其他流量直连。已拦截 \(vpn.interceptCount) 次。")
-                .font(.title3)
-                .foregroundColor(.secondary)
-            bigButton(title: vpn.isOn ? "关闭 VPN 拦截" : "开启 VPN 拦截",
-                      icon: "shield.fill",
-                      color: vpn.isOn ? .red : .green) {
-                Task { await vpn.toggle() }
+    private var vpnPage: some View {
+        VStack(spacing: 20) {
+            card(title: "VPN 拦截定位核验") {
+                HStack(spacing: 16) {
+                    Image(systemName: "shield.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(primary)
+                        .frame(width: 48, height: 48)
+                        .background(primaryContainer)
+                        .clipShape(Circle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("拦截 gs-loc 域名")
+                            .font(.system(size: 22, weight: .semibold))
+                        Text(vpn.statusText)
+                            .font(.title3)
+                            .foregroundColor(vpn.isOn ? .green : onSurfaceVariant)
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { vpn.isOn },
+                        set: { _ in Task { await vpn.toggle() } }
+                    ))
+                    .labelsHidden()
+                    .tint(primary)
+                    .accessibilityLabel("开启 VPN 拦截")
+                }
+                .padding(.horizontal, 20)
+                .frame(minHeight: 76)
+                divider
+                row(icon: "hand.raised.fill", title: "已拦截",
+                    subtitle: "只拦定位核验域名，其他流量直连",
+                    value: "\(vpn.interceptCount) 次")
+                if let error = vpn.lastError {
+                    Text(error)
+                        .font(.title3)
+                        .foregroundColor(.red)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 16)
+                }
             }
-            if let error = vpn.lastError {
-                Text(error)
-                    .font(.title3)
-                    .foregroundColor(.red)
-            }
-            ForEach(vpn.recentIntercepts, id: \.self) { line in
-                Text(line)
-                    .font(.title3)
-                    .foregroundColor(.secondary)
+            if !vpn.recentIntercepts.isEmpty {
+                card(title: "最近拦截") {
+                    ForEach(Array(vpn.recentIntercepts.enumerated()), id: \.offset) { index, line in
+                        if index > 0 { divider }
+                        row(icon: "shield.slash", title: line)
+                    }
+                }
             }
         }
         .onAppear { vpn.refreshLog() }
-    }
-
-    // MARK: - 操作按钮
-
-    private var controlButtons: some View {
-        VStack(spacing: 16) {
-            if monitor.isMonitoring {
-                bigButton(title: "停止监测", icon: "stop.circle.fill", color: .red) {
-                    monitor.stop()
-                }
-            } else {
-                bigButton(title: "开始监测", icon: "play.circle.fill", color: .green) {
-                    monitor.start()
-                }
-            }
-
-            bigButton(title: "启动 iReloc", icon: "location.fill", color: .blue) {
-                startIReloc()
-            }
-            bigButton(title: "停止 iReloc", icon: "location.slash.fill", color: .gray) {
-                IRelocLink.stop()
-            }
-
-            Text("启动 iReloc 后会跳到 iReloc 界面；切回本 App 即可看锁定状态。远距离模拟若迟迟不锁定，请手动关开一次系统定位服务。")
-                .font(.title3)
-                .foregroundColor(.secondary)
-        }
-    }
-
-    private func bigButton(title: String, icon: String, color: Color,
-                           action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                Text(title)
-            }
-            .font(.system(size: 28, weight: .bold))
-            .foregroundColor(.white)
-            .frame(maxWidth: .infinity, minHeight: 72)
-            .background(color)
-            .cornerRadius(18)
-        }
-        .accessibilityLabel(title)
     }
 
     // MARK: - 动作
@@ -308,7 +498,10 @@ struct ContentView: View {
     }
 
     private func startIReloc() {
-        guard let target = applyTarget() else { return }
+        guard let target = applyTarget() else {
+            tab = .target
+            return
+        }
         if !monitor.isMonitoring {
             monitor.start()
         }
