@@ -240,7 +240,25 @@ final class WorseQueryAccess: SandboxAccessProvider {
             onLog?("枚举容器：LaunchServices 识别到 \(apps.count) 个应用，不用慢扫")
             return apps.sorted { $0.bundleID < $1.bundleID }
         }
-        if let lsSummary { onLog?("枚举容器：\(lsSummary)，改试容器管理器") }
+        if let lsSummary { onLog?("枚举容器：\(lsSummary)，改读 LS 数据库") }
+        // 快路二：LaunchServices 数据库文件（lsd 的 csstore）。
+        var storeSummary: NSString?
+        if let storeMap = containerListFromLSStore(groupID, &storeSummary),
+           storeMap.count > 1 {
+            if let storeSummary { onLog?("枚举容器：\(storeSummary)") }
+            var apps: [TargetApp] = []
+            var map: [String: String] = [:]
+            for (path, bundleID) in storeMap {
+                apps.append(TargetApp(
+                    bundleID: bundleID, displayName: bundleID,
+                    containerUUID: (path as NSString).lastPathComponent))
+                map[bundleID] = path
+            }
+            saveContainerMap(map)
+            onLog?("枚举容器：LS 数据库识别到 \(apps.count) 个应用，不用慢扫")
+            return apps.sorted { $0.bundleID < $1.bundleID }
+        }
+        if let storeSummary { onLog?("枚举容器：\(storeSummary)，改试容器管理器") }
         // 快路二：容器管理器查询列路径，再逐个读 identifier。
         var mcmSummary: NSString?
         var children = containerListFromContainerManager(&mcmSummary) ?? []

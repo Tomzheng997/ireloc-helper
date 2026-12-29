@@ -23,4 +23,11 @@ NSDictionary<NSString *, NSString *> *_Nullable
 NSArray<NSString *> *_Nullable
     containerListFromContainerManager(NSString *_Nullable *_Nullable summary);
 
+/// LaunchServices 数据库（lsd 的 csstore）：{ 数据容器路径: bundle ID }。
+/// 27.x 上 LS 接口拒绝普通应用、inode 扫描看不到别的应用容器，
+/// 这是同类工具（WQ Files / GestaltX，GPL-3.0）实际用的枚举路线。
+NSDictionary<NSString *, NSString *> *_Nullable
+    containerListFromLSStore(NSString *group,
+                             NSString *_Nullable *_Nullable summary);
+
 NS_ASSUME_NONNULL_END

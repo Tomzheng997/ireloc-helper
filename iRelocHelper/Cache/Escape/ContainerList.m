@@ -138,3 +138,244 @@ containerListFromContainerManager(NSString **summary) {
     return found.count ? [found.allObjects
         sortedArrayUsingSelector:@selector(compare:)] : nil;
 }
+
+// MARK: - LaunchServices 数据库（csstore）
+//
+// lsd 把已装应用数据库放在 InternalDaemon 容器里
+// （Library/Caches/com.apple.LaunchServices-*.csstore，CSStore2 格式，
+// 魔数 "bdsl"）。记录布局与字符串表格式据 WQ Files / GestaltX
+// （GPL-3.0）公开实现核对后独立编写。
+
+#import "worse_query.h"
+#include <sys/stat.h>
+#include <sys/mount.h>
+#include <sys/fsgetpath.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <string.h>
+
+static NSString *const kLSStorePathKey = @"iRelocHelper.LSStorePath";
+
+// 数据库文件路径 -> 其 InternalDaemon 容器路径，形状不对返回 nil
+static NSString *lsStoreContainer(NSString *path) {
+    NSString *root = @"/private/var/mobile/Containers/Data/InternalDaemon/";
+    NSString *norm = [path hasPrefix:@"/var/"]
+        ? [@"/private" stringByAppendingString:path] : path;
+    if (![norm hasPrefix:root]) return nil;
+    NSArray *parts = [[norm substringFromIndex:root.length]
+        componentsSeparatedByString:@"/"];
+    if (parts.count != 4 ||
+        ![[NSUUID alloc] initWithUUIDString:parts[0]] ||
+        ![parts[1] isEqual:@"Library"] ||
+        ![parts[2] isEqual:@"Caches"] ||
+        ![parts[3] hasPrefix:@"com.apple.LaunchServices-"] ||
+        ![parts[3] hasSuffix:@".csstore"]) return nil;
+    return [root stringByAppendingString:parts[0]];
+}
+
+// 倒序 inode 找 csstore：装应用会重写数据库，它在最新 inode 一带
+static NSString *findLSStore(void) {
+    NSString *probe = [NSTemporaryDirectory()
+        stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    int fd = open(probe.fileSystemRepresentation,
+                  O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+    struct stat info; struct statfs volume;
+    BOOL valid = fd >= 0 && fstat(fd, &info) == 0 && fstatfs(fd, &volume) == 0;
+    if (fd >= 0) { close(fd); unlink(probe.fileSystemRepresentation); }
+    if (!valid) return nil;
+    uint64_t upper = (uint64_t)info.st_ino + 100000;
+    CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 90;
+    char buffer[4096];
+    for (uint64_t inode = upper; inode > 0; inode--) {
+        if (!(inode % 1024) && CFAbsoluteTimeGetCurrent() > deadline) break;
+        if (fsgetpath(buffer, sizeof(buffer), &volume.f_fsid, inode) <= 0)
+            continue;
+        const char *file = strrchr(buffer, '/');
+        if (!file || strncmp(file + 1, "com.apple.LaunchServices-", 25))
+            continue;
+        NSString *path = [NSString stringWithUTF8String:buffer];
+        if (lsStoreContainer(path)) return path;
+    }
+    return nil;
+}
+
+typedef struct { uint32_t bytes, identifier, container; } LSLayout;
+static const LSLayout kLSLayouts[] = {
+    {0x250, 0x0c, 0x68},
+    {0x23c, 0x0c, 0x64},
+    {0x23c, 0x0c, 0x60},
+    {0x23c, 0x08, 0x60},
+    {0x25c, 0x0c, 0x6c},
+    {0x25c, 0x10, 0x6c},
+};
+
+static uint32_t lsWord(const uint8_t *p) {
+    uint32_t v; memcpy(&v, p, 4);
+    return CFSwapInt32LittleToHost(v);
+}
+
+static BOOL lsIdentifierOK(NSString *s) {
+    if (s.length < 3 || s.length > 255 || ![s containsString:@"."])
+        return NO;
+    NSCharacterSet *set = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._"];
+    return [s rangeOfCharacterFromSet:set.invertedSet].location == NSNotFound;
+}
+
+// 解析 csstore，返回 { 数据容器路径(/var/...): bundle ID }
+static NSDictionary<NSString *, NSString *> *parseLSStore(NSData *data) {
+    const uint8_t *bytes = data.bytes;
+    NSUInteger length = data.length;
+    if (length < 4096 || length > 64u * 1024 * 1024 ||
+        memcmp(bytes, "bdsl", 4)) return nil;
+    const NSUInteger layoutCount = sizeof(kLSLayouts) / sizeof(kLSLayouts[0]);
+    NSMutableArray<NSMutableData *> *offsets = [NSMutableArray new];
+    for (NSUInteger i = 0; i < layoutCount; i++)
+        [offsets addObject:[NSMutableData new]];
+    uint8_t *needed = calloc(1, 0x1000000 / 8);
+    if (!needed) return nil;
+    NSMutableDictionary<NSNumber *, NSString *> *strings = [NSMutableDictionary new];
+    NSMutableDictionary<NSNumber *, NSString *> *paths = [NSMutableDictionary new];
+    NSMutableSet<NSNumber *> *conflicting = [NSMutableSet new];
+    NSDictionary *best = nil;
+    @try {
+        NSUInteger recordCount = 0;
+        for (NSUInteger p = 0; p + 8 <= length; p += 4) {
+            uint32_t size = lsWord(bytes + p + 4);
+            if (size > length - p - 8) continue;
+            for (NSUInteger l = 0; l < layoutCount; l++) {
+                const LSLayout *layout = &kLSLayouts[l];
+                if (size != layout->bytes) continue;
+                const uint8_t *body = bytes + p + 8;
+                uint32_t idref = lsWord(body + layout->identifier);
+                if (!idref || (idref & 1) || (idref >> 2) >= 0x1000000)
+                    continue;
+                if (++recordCount > 100000) return nil;
+                uint32_t position = (uint32_t)(p + 8);
+                [offsets[l] appendBytes:&position length:4];
+                uint32_t fields[] = {layout->identifier, layout->container};
+                for (int f = 0; f < 2; f++) {
+                    uint32_t ref = lsWord(body + fields[f]);
+                    if (ref && !(ref & 1) && (ref >> 2) < 0x1000000)
+                        needed[(ref >> 2) / 8] |= 1 << ((ref >> 2) % 8);
+                }
+            }
+        }
+        NSString *root = @"/private/var/mobile/Containers/Data/Application/";
+        for (NSUInteger p = 0; p + 8 <= length; p += 4) {
+            uint32_t sid = lsWord(bytes + p);
+            if (!sid || sid >= 0x1000000) continue;
+            if (!(needed[sid / 8] & (1 << (sid % 8)))) continue;
+            uint32_t count = lsWord(bytes + p + 4);
+            if (!count || count >= 2048 || count >= length - p - 8 ||
+                memchr(bytes + p + 8, 0, count) ||
+                (count % 4 && bytes[p + 8 + count] != 0)) continue;
+            NSString *value = [[NSString alloc]
+                initWithBytes:bytes + p + 8 length:count
+                     encoding:NSUTF8StringEncoding];
+            if (!value) continue;
+            NSNumber *key = @(sid);
+            NSString *canon = [value hasPrefix:@"/var/"]
+                ? [@"/private" stringByAppendingString:value] : value;
+            if ([canon hasSuffix:@"/"])
+                canon = [canon substringToIndex:canon.length - 1];
+            if ([canon hasPrefix:root] &&
+                [[NSUUID alloc] initWithUUIDString:
+                    [canon substringFromIndex:root.length]]) {
+                if (paths[key] && ![paths[key] isEqual:canon])
+                    [conflicting addObject:key];
+                else
+                    paths[key] = canon;
+            }
+            if (!strings[key]) strings[key] = value;
+            if (strings.count >= 200000) return nil;
+        }
+        [paths removeObjectsForKeys:conflicting.allObjects];
+        NSUInteger bestScore = 0;
+        for (NSUInteger l = 0; l < layoutCount; l++) {
+            const LSLayout *layout = &kLSLayouts[l];
+            const uint32_t *positions = offsets[l].bytes;
+            NSMutableDictionary *containers = [NSMutableDictionary new];
+            for (NSUInteger r = 0; r < offsets[l].length / 4; r++) {
+                const uint8_t *body = bytes + positions[r];
+                uint32_t idref = lsWord(body + layout->identifier);
+                uint32_t cref = lsWord(body + layout->container);
+                NSString *bid = (idref & 1) ? nil : strings[@(idref >> 2)];
+                if (!lsIdentifierOK(bid)) continue;
+                NSString *container = (cref & 1) ? nil : paths[@(cref >> 2)];
+                if (!container) continue;
+                NSString *norm = normalizePath(container);
+                if (containers[norm] && ![containers[norm] isEqual:bid])
+                    containers[norm] = @"";
+                else
+                    containers[norm] = bid;
+            }
+            for (NSString *path in containers.allKeys)
+                if (![containers[path] length])
+                    [containers removeObjectForKey:path];
+            if (containers.count > bestScore) {
+                bestScore = containers.count;
+                best = [containers copy];
+            }
+        }
+    } @finally {
+        free(needed);
+    }
+    return best.count >= 2 ? best : nil;
+}
+
+NSDictionary<NSString *, NSString *> *
+containerListFromLSStore(NSString *group, NSString **summary) {
+    NSString *path = [NSUserDefaults.standardUserDefaults
+        stringForKey:kLSStorePathKey];
+    NSString *container = lsStoreContainer(path);
+    if (!container) {
+        path = findLSStore();
+        container = lsStoreContainer(path);
+    }
+    if (!container) {
+        if (summary) *summary = @"LaunchServices 数据库：没找到 csstore 文件";
+        return nil;
+    }
+    int64_t handle = worse_query(container, group, false, false);
+    if (handle < 0) {
+        if (summary) {
+            *summary = [NSString stringWithFormat:
+                @"LaunchServices 数据库：容器扩展没拿到（错误码 %lld）",
+                (long long)handle];
+        }
+        return nil;
+    }
+    NSData *data = nil;
+    @try {
+        struct stat st;
+        if (lstat(path.fileSystemRepresentation, &st) == 0 &&
+            S_ISREG(st.st_mode) && st.st_size >= 0x1000 &&
+            st.st_size <= 64 * 1024 * 1024) {
+            data = [NSData dataWithContentsOfFile:path];
+        }
+    } @finally {
+        worse_query_release(handle);
+    }
+    if (!data) {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:kLSStorePathKey];
+        if (summary) *summary = @"LaunchServices 数据库：文件读不到";
+        return nil;
+    }
+    NSDictionary *map = parseLSStore(data);
+    if (!map) {
+        if (summary) {
+            *summary = [NSString stringWithFormat:
+                @"LaunchServices 数据库：%@ 解析不出容器（%.1f MB）",
+                path.lastPathComponent, data.length / 1048576.0];
+        }
+        return nil;
+    }
+    [NSUserDefaults.standardUserDefaults setObject:path forKey:kLSStorePathKey];
+    if (summary) {
+        *summary = [NSString stringWithFormat:
+            @"LaunchServices 数据库：解析到 %lu 个数据容器",
+            (unsigned long)map.count];
+    }
+    return map;
+}
