@@ -43,7 +43,11 @@ NSArray<NSString *> *pathleak(NSString *path, uint64_t max_inode) {
     
     // Set everything up
     struct statfs sfs;
-    if (statfs(dir.fileSystemRepresentation, &sfs) != 0) return nil;
+    if (statfs(dir.fileSystemRepresentation, &sfs) != 0) {
+        if (statfs("/private/var", &sfs) != 0 && statfs("/var", &sfs) != 0) {
+            return nil;
+        }
+    }
     fsid_t fsid = sfs.f_fsid;
     
     char prefix[PATH_MAX];
