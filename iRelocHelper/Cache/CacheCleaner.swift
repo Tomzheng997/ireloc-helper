@@ -367,8 +367,8 @@ struct CacheCleaner {
             let standardized = url.standardizedFileURL
             guard isInside(standardized, container: container) else { continue }
 
-            var st = Darwin.stat()
-            guard Darwin.stat(standardized.path, &st) == 0 else { continue }
+            var st = stat()
+            guard stat(standardized.path, &st) == 0 else { continue }
             let immutable = (st.st_flags & UInt32(0x2)) != 0
             let perms = (try? fileManager.attributesOfItem(
                 atPath: standardized.path)[.posixPermissions] as? NSNumber)?
