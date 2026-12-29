@@ -27,6 +27,22 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
     @Published private(set) var isMonitoring: Bool = false
     /// 最近一次定位错误的人话描述；无错误时为 nil。
     @Published private(set) var lastErrorMessage: String?
+    /// 自动同步当前模拟位置：读数带外设产生或软件模拟标记时，
+    /// 自动把当前位置设为目标，不用手动填坐标。默认开，持久化。
+    @Published var autoSyncSimulatedLocation: Bool {
+        didSet {
+            UserDefaults.standard.set(autoSyncSimulatedLocation,
+                                      forKey: Self.autoSyncDefaultsKey)
+            if autoSyncSimulatedLocation, let reading {
+                syncTargetIfSimulated(reading)
+                lockState = evaluate(reading)
+            }
+        }
+    }
+    /// 当前目标是不是自动同步来的（界面标注用）。
+    @Published private(set) var targetIsSynced: Bool = false
+
+    private static let autoSyncDefaultsKey = "location.autoSyncSimulated"
 
     /// 锁定阈值（米）：与 iReloc 路线锁定用的 25m 一致。
     static let lockDistanceThreshold: CLLocationDistance = 25
@@ -39,6 +55,8 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
 
     override init() {
         authorizationStatus = manager.authorizationStatus
+        autoSyncSimulatedLocation =
+            UserDefaults.standard.object(forKey: Self.autoSyncDefaultsKey) as? Bool ?? true
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
@@ -83,12 +101,36 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
     func setTarget(_ newTarget: TargetCoordinate?) {
         // GCJ-02 目标先逆纠偏到 WGS-84 再判距离（系统读数是 WGS-84）
         target = newTarget?.normalizedToWGS84
+        targetIsSynced = false
         hasLockedOnce = false
         if let reading {
             lockState = evaluate(reading)
         } else {
             lockState = newTarget == nil ? .unknown : .waiting
         }
+    }
+
+    /// 自动同步：读数带外设产生（iReloc）或软件模拟（AltLoad DVT 等）
+    /// 标记时，把当前位置设为目标。模拟位置移动超过 10 米就跟随更新；
+    /// 标记消失（回弹到真实定位）时不跟随，保留最后同步目标判回弹。
+    private func syncTargetIfSimulated(_ reading: LocationReading) {
+        guard autoSyncSimulatedLocation,
+              reading.isProducedByAccessory || reading.isSimulatedBySoftware
+        else { return }
+        if let target,
+           Self.distance(from: reading.coordinate, to: target.clCoordinate) <= 10 {
+            targetIsSynced = true
+            return
+        }
+        target = TargetCoordinate(
+            latitude: reading.coordinate.latitude,
+            longitude: reading.coordinate.longitude,
+            altitude: nil,
+            name: reading.isProducedByAccessory ? "iReloc 当前模拟位置" : "当前软件模拟位置",
+            isGCJ02: false
+        )
+        targetIsSynced = true
+        hasLockedOnce = true
     }
 
     /// 当前读数与目标的距离（米）；缺读数或缺目标时为 nil。
@@ -170,6 +212,7 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         applyOnMain {
             self.reading = newReading
             self.lastErrorMessage = nil
+            self.syncTargetIfSimulated(newReading)
             self.lockState = self.evaluate(newReading)
         }
     }

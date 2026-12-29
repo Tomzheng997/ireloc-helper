@@ -228,7 +228,9 @@ struct ContentView: View {
         switch monitor.lockState {
         case .locked(let distance):
             return ("已锁定",
-                    "距目标 \(formatDistance(distance))，外设标记正常。",
+                    monitor.targetIsSynced
+                        ? "已自动同步当前模拟位置为目标，距目标 \(formatDistance(distance))。"
+                        : "距目标 \(formatDistance(distance))，外设标记正常。",
                     "lock.fill", .green, .white)
         case .rebounded(let distance):
             return ("已回弹",
@@ -236,7 +238,9 @@ struct ContentView: View {
                     "exclamationmark.triangle.fill", .red, .white)
         case .simulatedBySoftware:
             return ("软件模拟",
-                    "当前坐标带软件模拟标记，不是 iReloc 的外设路线。",
+                    monitor.targetIsSynced
+                        ? "当前坐标带软件模拟标记，已自动同步为目标。"
+                        : "当前坐标带软件模拟标记，不是 iReloc 的外设路线。",
                     "exclamationmark.triangle.fill", .orange, .black)
         case .waiting:
             return ("等待锁定",
@@ -244,7 +248,7 @@ struct ContentView: View {
                     "hourglass", .yellow, .black)
         case .noTarget:
             return ("未设目标",
-                    "到「目标」页填入坐标后开始判定锁定。",
+                    "开始模拟后会自动同步当前位置为目标，也可到「目标」页手动填坐标。",
                     "mappin.slash", .yellow, .black)
         case .unknown:
             return ("等待定位",
@@ -301,6 +305,29 @@ struct ContentView: View {
                     subtitle: "锁定与回弹判定", showChevron: true)
             }
             .buttonStyle(.plain)
+            divider
+            HStack(spacing: 16) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundColor(primary)
+                    .frame(width: 48, height: 48)
+                    .background(primaryContainer)
+                    .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("自动同步模拟位置")
+                        .font(.system(size: 22, weight: .semibold))
+                    Text("外设或软件模拟时自动设为目标")
+                        .font(.title3)
+                        .foregroundColor(onSurfaceVariant)
+                }
+                Spacer()
+                Toggle("", isOn: $monitor.autoSyncSimulatedLocation)
+                    .labelsHidden()
+                    .tint(primary)
+                    .accessibilityLabel("自动同步模拟位置")
+            }
+            .padding(.horizontal, 20)
+            .frame(minHeight: 76)
         }
     }
 
@@ -498,7 +525,10 @@ struct ContentView: View {
     }
 
     private func startIReloc() {
-        guard let target = applyTarget() else {
+        // 输入框没填时用已自动同步的目标，不强迫手动填坐标。
+        let fieldsEmpty = latitudeText.trimmingCharacters(in: .whitespaces).isEmpty
+            && longitudeText.trimmingCharacters(in: .whitespaces).isEmpty
+        guard let target = fieldsEmpty ? monitor.target : applyTarget() else {
             tab = .target
             return
         }
