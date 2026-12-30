@@ -40,8 +40,11 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         }
     }
     /// 软件模拟锁定模式：显式开启后，带「软件模拟」标记的读数也按锁定处理
-    /// （独立按钮控制，默认关）。默认情况下软件模拟只报 simulatedBySoftware，
-    /// 不当作锁定，避免和 iReloc 外设路线混淆。
+    /// （开关控制，默认关，持久化）。外设模拟失效后，只要软件模拟
+    /// （如 AltLoad 位置模拟）还在目标坐标运行，就继续按锁定判定；
+    /// 失效瞬间读数短暂变真实定位时进入接管宽限，不立刻报回弹。
+    /// 默认情况下软件模拟只报 simulatedBySoftware，不当作锁定，
+    /// 避免和 iReloc 外设路线混淆。
     @Published var softwareLockEnabled: Bool {
         didSet {
             UserDefaults.standard.set(softwareLockEnabled,
@@ -66,6 +69,37 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
     private let manager = CLLocationManager()
     /// 本目标下是否曾经锁定过；回弹判定以此为前提，换目标时清零。
     private var hasLockedOnce = false
+    /// 最近一次锁定读数的时间：外设失效后软件模拟接管宽限以此计时。
+    private var lastLockedAt: Date?
+    /// 外设失效后等待软件模拟接管的宽限（秒）。宽限内不报回弹，
+    /// 显示「等待软件模拟接管」；超时仍是真实定位才报回弹，
+    /// 不假装还锁着（此时其他 App 看到的也是真实定位）。
+    static let softwareTakeoverGrace: TimeInterval = 60
+
+    private static let targetLatitudeKey = "location.target.latitude"
+    private static let targetLongitudeKey = "location.target.longitude"
+    private static let targetNameKey = "location.target.name"
+    private static let targetSyncedKey = "location.target.synced"
+    private static let hasLockedOnceKey = "location.hasLockedOnce"
+
+    /// 持久化目标：外设失效、App 被系统杀掉重开后，目标还在，
+    /// 软件模拟坐标一到就能继续判锁定，不用重新同步。
+    private func persistTarget() {
+        let defaults = UserDefaults.standard
+        if let target {
+            defaults.set(target.latitude, forKey: Self.targetLatitudeKey)
+            defaults.set(target.longitude, forKey: Self.targetLongitudeKey)
+            defaults.set(target.name, forKey: Self.targetNameKey)
+            defaults.set(targetIsSynced, forKey: Self.targetSyncedKey)
+            defaults.set(hasLockedOnce, forKey: Self.hasLockedOnceKey)
+        } else {
+            defaults.removeObject(forKey: Self.targetLatitudeKey)
+            defaults.removeObject(forKey: Self.targetLongitudeKey)
+            defaults.removeObject(forKey: Self.targetNameKey)
+            defaults.removeObject(forKey: Self.targetSyncedKey)
+            defaults.removeObject(forKey: Self.hasLockedOnceKey)
+        }
+    }
 
     override init() {
         authorizationStatus = manager.authorizationStatus
@@ -73,6 +107,18 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
             UserDefaults.standard.object(forKey: Self.autoSyncDefaultsKey) as? Bool ?? true
         softwareLockEnabled =
             UserDefaults.standard.object(forKey: Self.softwareLockDefaultsKey) as? Bool ?? false
+        // 恢复上次目标（外设失效/App 重开后软件模拟仍可接管锁定）
+        if let latitude = UserDefaults.standard.object(
+                forKey: Self.targetLatitudeKey) as? Double,
+           let longitude = UserDefaults.standard.object(
+                forKey: Self.targetLongitudeKey) as? Double {
+            target = TargetCoordinate(
+                latitude: latitude, longitude: longitude, altitude: nil,
+                name: UserDefaults.standard.string(forKey: Self.targetNameKey),
+                isGCJ02: false)
+            targetIsSynced = UserDefaults.standard.bool(forKey: Self.targetSyncedKey)
+            hasLockedOnce = UserDefaults.standard.bool(forKey: Self.hasLockedOnceKey)
+        }
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
@@ -119,6 +165,8 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         target = newTarget?.normalizedToWGS84
         targetIsSynced = false
         hasLockedOnce = false
+        lastLockedAt = nil
+        persistTarget()
         if let reading {
             lockState = evaluate(reading)
         } else {
@@ -136,6 +184,7 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         if let target,
            Self.distance(from: reading.coordinate, to: target.clCoordinate) <= 10 {
             targetIsSynced = true
+            persistTarget()
             return
         }
         target = TargetCoordinate(
@@ -147,6 +196,7 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         )
         targetIsSynced = true
         hasLockedOnce = true
+        persistTarget()
     }
 
     /// 当前读数与目标的距离（米）；缺读数或缺目标时为 nil。
@@ -199,10 +249,15 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
             let distance = Self.distance(from: reading.coordinate, to: target.clCoordinate)
             if distance < Self.lockDistanceThreshold {
                 hasLockedOnce = true
+                lastLockedAt = reading.timestamp
+                persistTarget()
                 return .lockedSoftware(distance: distance)
             }
             if hasLockedOnce && distance >= Self.reboundDistanceThreshold {
                 return .rebounded(distance: distance)
+            }
+            if hasLockedOnce {
+                return .waitingSoftwareTakeover(distance: distance)
             }
             return .waiting
         }
@@ -212,7 +267,18 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         let distance = Self.distance(from: reading.coordinate, to: target.clCoordinate)
         if distance < Self.lockDistanceThreshold && reading.isProducedByAccessory {
             hasLockedOnce = true
+            lastLockedAt = reading.timestamp
+            persistTarget()
             return .locked(distance: distance)
+        }
+        // 外设失效瞬间读数会短暂变回真实定位：软件模拟锁定开着时，
+        // 给软件模拟一段接管宽限，宽限内不报回弹；软件模拟坐标
+        // 一到目标（上面的软件分支）就继续锁定。宽限超时仍是
+        // 真实定位才报回弹，不假装锁着。
+        if softwareLockEnabled, hasLockedOnce, let lastLockedAt,
+           reading.timestamp.timeIntervalSince(lastLockedAt)
+               <= Self.softwareTakeoverGrace {
+            return .waitingSoftwareTakeover(distance: distance)
         }
         if hasLockedOnce
             && (distance >= Self.reboundDistanceThreshold || !reading.isProducedByAccessory) {

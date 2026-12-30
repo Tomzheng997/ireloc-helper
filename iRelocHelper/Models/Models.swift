@@ -110,6 +110,7 @@ enum LockState: Equatable {
     case waiting            // 有目标，未锁定
     case locked(distance: Double)   // 误差 <25m 且外设标记
     case lockedSoftware(distance: Double) // 误差 <25m 且软件模拟标记（显式开启软件模拟锁定时）
+    case waitingSoftwareTakeover(distance: Double) // 外设失效后等软件模拟接管（宽限期内）
     case rebounded(distance: Double) // 曾锁定，现偏离/标记消失
     case simulatedBySoftware // 软件模拟标记（未开启软件模拟锁定，非 iReloc 路线）
 }

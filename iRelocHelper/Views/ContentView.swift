@@ -234,9 +234,15 @@ struct ContentView: View {
             return ("已锁定（软件模拟）",
                     "距目标 \(formatDistance(distance))。来源是软件模拟，部分 App 能识别这个标记。",
                     "lock.fill", .orange, .white)
+        case .waitingSoftwareTakeover(let distance):
+            return ("等待软件模拟接管",
+                    "外设模拟已失效，正在等软件模拟坐标接管锁定（距目标 \(formatDistance(distance))）。请确认 AltLoad 位置模拟已在目标坐标运行。",
+                    "hourglass", .orange, .black)
         case .rebounded(let distance):
             return ("已回弹",
-                    "曾锁定，现距目标 \(formatDistance(distance))。请重新启动 iReloc，必要时手动关开一次系统定位服务。",
+                    monitor.softwareLockEnabled
+                        ? "曾锁定，现距目标 \(formatDistance(distance))。软件模拟还没接管：确认 AltLoad 位置模拟已在目标坐标运行，或重新启动 iReloc。"
+                        : "曾锁定，现距目标 \(formatDistance(distance))。请重新启动 iReloc，必要时手动关开一次系统定位服务。",
                     "exclamationmark.triangle.fill", .red, .white)
         case .simulatedBySoftware:
             return ("软件模拟",
@@ -299,23 +305,48 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             divider
-            Button { monitor.softwareLockEnabled.toggle() } label: {
-                row(icon: "lock.rotation",
-                    title: monitor.softwareLockEnabled
-                        ? "关闭软件模拟锁定" : "软件模拟锁定",
-                    subtitle: monitor.softwareLockEnabled
-                        ? "已开启：软件模拟标记的坐标也按锁定判定"
-                        : "用软件模拟（如爱思/AltLoad 开发者模拟）的坐标锁定",
-                    showChevron: true)
-            }
-            .buttonStyle(.plain)
-            divider
             Button {
                 if monitor.isMonitoring { monitor.stop() } else { monitor.start() }
             } label: {
                 row(icon: monitor.isMonitoring ? "stop.circle.fill" : "play.circle.fill",
                     title: monitor.isMonitoring ? "停止监测" : "开始监测",
                     subtitle: "锁定与回弹判定", showChevron: true)
+            }
+            .buttonStyle(.plain)
+            divider
+            HStack(spacing: 16) {
+                Image(systemName: "lock.rotation")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundColor(primary)
+                    .frame(width: 48, height: 48)
+                    .background(primaryContainer)
+                    .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("软件模拟锁定")
+                        .font(.system(size: 22, weight: .semibold))
+                    Text(monitor.softwareLockEnabled
+                        ? "已开启：外设失效后软件模拟继续锁定"
+                        : "打开后软件模拟坐标也算锁定")
+                        .font(.title3)
+                        .foregroundColor(onSurfaceVariant)
+                }
+                Spacer()
+                Toggle("", isOn: $monitor.softwareLockEnabled)
+                    .labelsHidden()
+                    .tint(primary)
+                    .accessibilityLabel("软件模拟锁定")
+            }
+            .padding(.horizontal, 20)
+            .frame(minHeight: 76)
+            divider
+            Button {
+                if let url = URL(string: "altload://location") {
+                    UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                }
+            } label: {
+                row(icon: "location.circle.fill", title: "打开 AltLoad 位置模拟",
+                    subtitle: "在 AltLoad 里把软件模拟坐标设到目标位置",
+                    showChevron: true)
             }
             .buttonStyle(.plain)
             divider
