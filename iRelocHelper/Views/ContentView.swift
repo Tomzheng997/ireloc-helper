@@ -230,6 +230,10 @@ struct ContentView: View {
                         ? "已自动同步当前模拟位置为目标，距目标 \(formatDistance(distance))。"
                         : "距目标 \(formatDistance(distance))，外设标记正常。",
                     "lock.fill", .green, .white)
+        case .lockedSoftware(let distance):
+            return ("已锁定（软件模拟）",
+                    "距目标 \(formatDistance(distance))。来源是软件模拟，部分 App 能识别这个标记。",
+                    "lock.fill", .orange, .white)
         case .rebounded(let distance):
             return ("已回弹",
                     "曾锁定，现距目标 \(formatDistance(distance))。请重新启动 iReloc，必要时手动关开一次系统定位服务。",
@@ -292,6 +296,17 @@ struct ContentView: View {
             Button { IRelocLink.stop() } label: {
                 row(icon: "location.slash.fill", title: "停止 iReloc",
                     subtitle: "结束虚拟定位", showChevron: true)
+            }
+            .buttonStyle(.plain)
+            divider
+            Button { monitor.softwareLockEnabled.toggle() } label: {
+                row(icon: "lock.rotation",
+                    title: monitor.softwareLockEnabled
+                        ? "关闭软件模拟锁定" : "软件模拟锁定",
+                    subtitle: monitor.softwareLockEnabled
+                        ? "已开启：软件模拟标记的坐标也按锁定判定"
+                        : "用软件模拟（如爱思/AltLoad 开发者模拟）的坐标锁定",
+                    showChevron: true)
             }
             .buttonStyle(.plain)
             divider

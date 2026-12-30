@@ -39,6 +39,20 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
             }
         }
     }
+    /// 软件模拟锁定模式：显式开启后，带「软件模拟」标记的读数也按锁定处理
+    /// （独立按钮控制，默认关）。默认情况下软件模拟只报 simulatedBySoftware，
+    /// 不当作锁定，避免和 iReloc 外设路线混淆。
+    @Published var softwareLockEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(softwareLockEnabled,
+                                      forKey: Self.softwareLockDefaultsKey)
+            if let reading {
+                lockState = evaluate(reading)
+            }
+        }
+    }
+    private static let softwareLockDefaultsKey = "location.softwareLockEnabled"
+
     /// 当前目标是不是自动同步来的（界面标注用）。
     @Published private(set) var targetIsSynced: Bool = false
 
@@ -57,6 +71,8 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         authorizationStatus = manager.authorizationStatus
         autoSyncSimulatedLocation =
             UserDefaults.standard.object(forKey: Self.autoSyncDefaultsKey) as? Bool ?? true
+        softwareLockEnabled =
+            UserDefaults.standard.object(forKey: Self.softwareLockDefaultsKey) as? Bool ?? false
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
@@ -151,25 +167,44 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if Task.isCancelled { return false }
-            if case .locked = lockState { return true }
+            if isLocked(lockState) { return true }
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
-        if case .locked = lockState { return true }
-        return false
+        return isLocked(lockState)
+    }
+
+    /// 锁定判定：外设锁定与软件模拟锁定都算。
+    func isLocked(_ state: LockState) -> Bool {
+        switch state {
+        case .locked, .lockedSoftware: return true
+        default: return false
+        }
     }
 
     // MARK: - 锁定判定
 
     /// 纯判定逻辑，输入一次读数输出锁定状态。
     /// 规则：
-    /// - 软件模拟标记优先报 simulatedBySoftware（那不是 iReloc 路线）；
+    /// - 软件模拟标记：
+    ///   - 未开启「软件模拟锁定」→ simulatedBySoftware（那不是 iReloc 路线）；
+    ///   - 已开启 → 距离 < 25m 视为 lockedSoftware，曾锁定后偏离 >= 100m 视为 rebounded；
     /// - 无目标报 noTarget；
     /// - 距离 < 25m 且外设标记为真 → locked；
     /// - 曾锁定后距离 >= 100m 或外设标记消失 → rebounded；
     /// - 其余（还没锁上、或锁定后小幅漂移 25~100m 且标记还在）→ waiting。
     private func evaluate(_ reading: LocationReading) -> LockState {
         if reading.isSimulatedBySoftware {
-            return .simulatedBySoftware
+            guard softwareLockEnabled else { return .simulatedBySoftware }
+            guard let target else { return .noTarget }
+            let distance = Self.distance(from: reading.coordinate, to: target.clCoordinate)
+            if distance < Self.lockDistanceThreshold {
+                hasLockedOnce = true
+                return .lockedSoftware(distance: distance)
+            }
+            if hasLockedOnce && distance >= Self.reboundDistanceThreshold {
+                return .rebounded(distance: distance)
+            }
+            return .waiting
         }
         guard let target else {
             return .noTarget
