@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import UIKit
 import os
 
 /// DVT 软件定位模拟：不用外设，直接让 iPhone 把模拟坐标当真定位发给所有 App。
@@ -214,9 +215,21 @@ final class DVTLocationSimulator: ObservableObject {
         }
 
         // 2. 隧道：没开就直接说清。应答端由我们开（本来开着就不动它）。
-        guard LoopbackCheck.isTunnelActive else {
-            finishWithFailure("隧道没开。请打开 WireGuard，把 AltLoad 隧道打开，再回来开模拟。注意 iPhone 同时只能开一个 VPN，开别的会把这个顶掉。")
-            return
+        if !LoopbackCheck.isTunnelActive {
+            // 自动跳 WireGuard 开隧道，回来后自动继续。
+            state = .preparing("正在打开 WireGuard，请打开 AltLoad 隧道")
+            if let url = URL(string: "wireguard://") {
+                await UIApplication.shared.open(url)
+            }
+            var waited = 0
+            while !LoopbackCheck.isTunnelActive && waited < 120 && !stopRequested {
+                try? await Task.sleep(for: .seconds(1))
+                waited += 1
+            }
+            guard LoopbackCheck.isTunnelActive else {
+                finishWithFailure("隧道没开。打开 WireGuard 的 AltLoad 隧道后再试。")
+                return
+            }
         }
         if !ireloc_dvt_loopback_is_running() {
             if ireloc_dvt_loopback_start() != 0 {
