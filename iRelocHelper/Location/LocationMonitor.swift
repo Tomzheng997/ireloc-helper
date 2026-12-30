@@ -61,16 +61,10 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
     }
     private static let softwareLockDefaultsKey = "location.softwareLockEnabled"
 
-    /// 软件模拟同步状态的人话提示（首页开关下方显示）。
-    @Published private(set) var softwareSyncMessage: String?
-    /// 上次已同步给软件模拟的坐标：同一位置不重复触发快捷指令，
+    /// 上次已同步给软件模拟的坐标：同一位置不重复触发，
     /// 目标移动超过 25 米才重新同步。
     private var lastSoftwareSyncCoordinate: CLLocationCoordinate2D?
     private var lastSoftwareSyncAt: Date?
-    /// 同步走用户建的快捷指令（里面放 AltLoad 的
-    /// Set Location to Coordinates 动作）：辅助 App 没法直接调用
-    /// 别的 App 的快捷指令动作，只能用 URL 把坐标发过去运行。
-    static let softwareSyncShortcutName = "软件模拟锁定"
 
     /// 当前目标是不是自动同步来的（界面标注用）。
     @Published private(set) var targetIsSynced: Bool = false
@@ -305,7 +299,7 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
 
     /// 外设锁定一成立就把同一坐标同步开启软件模拟：两条路线同时
     /// 锁在同一位置，外设掉了软件模拟还在，不用等失效再接管。
-    /// 只在目标变化时触发一次，不反复跳快捷指令。
+    /// 只在目标变化时触发一次。
     private func syncSoftwareSimulationIfNeeded(_ reading: LocationReading) {
         guard softwareLockEnabled, reading.isProducedByAccessory,
               case .locked = lockState, let target else { return }
@@ -323,13 +317,8 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
 
     /// App 内直接开启 DVT 软件模拟到当前目标坐标（照搬 AltLoad 链路，
     /// 见 iRelocHelper/DVT/）。手动按钮也走这里。
-    /// 快捷指令路线保留为兜底（syncSoftwareSimulationViaShortcut）：
-    /// 直接版首次可能卡配对文件/隧道，兜底不断粮。
     func syncSoftwareSimulation() {
-        guard let target else {
-            softwareSyncMessage = "还没有目标坐标：先在 iReloc 开始模拟，同步到目标后再开软件模拟。"
-            return
-        }
+        guard let target else { return }
         let coordinate = target.clCoordinate
         lastSoftwareSyncCoordinate = coordinate
         lastSoftwareSyncAt = Date()
@@ -337,34 +326,6 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
             DVTLocationSimulator.shared.start(latitude: coordinate.latitude,
                                              longitude: coordinate.longitude)
         }
-        softwareSyncMessage =
-            "已在本 App 内直接开启软件模拟到目标位置；外设掉了也能继续锁定。状态看下方「软件模拟（直接开启）」卡片。"
-    }
-
-    /// 兜底：把当前目标坐标发给快捷指令「软件模拟锁定」运行，
-    /// 由里面的 AltLoad 动作把软件模拟开到同一位置。
-    func syncSoftwareSimulationViaShortcut() {
-        guard let target else {
-            softwareSyncMessage = "还没有目标坐标：先在 iReloc 开始模拟，同步到目标后再开软件模拟。"
-            return
-        }
-        let coordinate = target.clCoordinate
-        let text = String(format: "%.6f,%.6f",
-                          coordinate.latitude, coordinate.longitude)
-        var components = URLComponents()
-        components.scheme = "shortcuts"
-        components.host = "run-shortcut"
-        components.queryItems = [
-            URLQueryItem(name: "name", value: Self.softwareSyncShortcutName),
-            URLQueryItem(name: "input", value: "text"),
-            URLQueryItem(name: "text", value: text),
-        ]
-        guard let url = components.url else { return }
-        lastSoftwareSyncCoordinate = coordinate
-        lastSoftwareSyncAt = Date()
-        softwareSyncMessage =
-            "已把目标坐标发给快捷指令「\(Self.softwareSyncShortcutName)」，软件模拟会开到同一位置；外设掉了也能继续锁定。若快捷指令还没建，先按下方说明建一次。"
-        UIApplication.shared.open(url, options: [:], completionHandler: nil)
     }
 
     private static func distance(from a: CLLocationCoordinate2D,

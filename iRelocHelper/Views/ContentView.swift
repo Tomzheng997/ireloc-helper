@@ -306,14 +306,12 @@ struct ContentView: View {
     private var actionsCard: some View {
         card(title: "操作") {
             Button { startIReloc() } label: {
-                row(icon: "location.fill", title: "启动 iReloc",
-                    subtitle: "按自动同步的坐标启动虚拟定位", showChevron: true)
+                row(icon: "location.fill", title: "启动 iReloc", showChevron: true)
             }
             .buttonStyle(.plain)
             divider
             Button { IRelocLink.stop() } label: {
-                row(icon: "location.slash.fill", title: "停止 iReloc",
-                    subtitle: "结束虚拟定位", showChevron: true)
+                row(icon: "location.slash.fill", title: "停止 iReloc", showChevron: true)
             }
             .buttonStyle(.plain)
             divider
@@ -321,8 +319,7 @@ struct ContentView: View {
                 if monitor.isMonitoring { monitor.stop() } else { monitor.start() }
             } label: {
                 row(icon: monitor.isMonitoring ? "stop.circle.fill" : "play.circle.fill",
-                    title: monitor.isMonitoring ? "停止监测" : "开始监测",
-                    subtitle: "锁定与回弹判定", showChevron: true)
+                    title: monitor.isMonitoring ? "停止监测" : "开始监测", showChevron: true)
             }
             .buttonStyle(.plain)
             divider
@@ -336,11 +333,6 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("软件模拟锁定")
                         .font(.system(size: 22, weight: .semibold))
-                    Text(monitor.softwareLockEnabled
-                        ? "已开启：外设一锁定就同步开启软件模拟"
-                        : "打开后外设锁定即同步软件模拟")
-                        .font(.title3)
-                        .foregroundColor(onSurfaceVariant)
                 }
                 Spacer()
                 Toggle("", isOn: $monitor.softwareLockEnabled)
@@ -350,26 +342,10 @@ struct ContentView: View {
             }
             .padding(.horizontal, 20)
             .frame(minHeight: 76)
-            if let syncMessage = monitor.softwareSyncMessage {
-                Text(syncMessage)
-                    .font(.body)
-                    .foregroundColor(onSurfaceVariant)
-                    .padding(.horizontal, 20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
             divider
             Button { monitor.syncSoftwareSimulation() } label: {
                 row(icon: "arrow.triangle.2.circlepath.circle.fill",
                     title: "同步开启软件模拟",
-                    subtitle: "在本 App 内直接开启，软件模拟开到同一位置",
-                    showChevron: true)
-            }
-            .buttonStyle(.plain)
-            divider
-            Button { monitor.syncSoftwareSimulationViaShortcut() } label: {
-                row(icon: "bolt.horizontal.circle.fill",
-                    title: "快捷指令兜底同步",
-                    subtitle: "直接开启失败时，用快捷指令「软件模拟锁定」同步",
                     showChevron: true)
             }
             .buttonStyle(.plain)
@@ -380,7 +356,6 @@ struct ContentView: View {
                 }
             } label: {
                 row(icon: "location.circle.fill", title: "打开 AltLoad 位置模拟",
-                    subtitle: "在 AltLoad 里把软件模拟坐标设到目标位置",
                     showChevron: true)
             }
             .buttonStyle(.plain)
@@ -395,9 +370,6 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("自动同步模拟位置")
                         .font(.system(size: 22, weight: .semibold))
-                    Text("外设或软件模拟时自动设为目标")
-                        .font(.title3)
-                        .foregroundColor(onSurfaceVariant)
                 }
                 Spacer()
                 Toggle("", isOn: $monitor.autoSyncSimulatedLocation)

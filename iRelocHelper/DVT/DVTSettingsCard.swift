@@ -63,11 +63,6 @@ struct DVTSettingsCard: View {
                 .padding(.top, 18)
                 .padding(.bottom, 6)
 
-            Text("不用外设，直接让手机把模拟坐标当真定位。外设失效时靠它接管锁定。")
-                .font(.title3)
-                .foregroundColor(onSurfaceVariant)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 8)
 
             pairingRow
             divider
@@ -78,7 +73,7 @@ struct DVTSettingsCard: View {
             VStack(spacing: 12) {
                 if let targetCoordinate {
                     bigButton(
-                        title: simulator.isRunning ? "把模拟位置挪到目标位置" : "开始软件定位模拟",
+                        title: simulator.isRunning ? "挪到目标位置" : "开始模拟",
                         icon: "location.fill",
                         prominent: true
                     ) {
@@ -91,7 +86,7 @@ struct DVTSettingsCard: View {
 
                 if simulator.isActive {
                     bigButton(
-                        title: "停止软件定位模拟（回到真实定位）",
+                        title: "停止模拟",
                         icon: "stop.circle.fill",
                         prominent: false,
                         destructive: true
@@ -101,7 +96,7 @@ struct DVTSettingsCard: View {
                 }
 
                 bigButton(
-                    title: pairingStore.isBusy ? "正在从 AltLoad 读取…" : "从 AltLoad 读取配对文件",
+                    title: pairingStore.isBusy ? "读取中…" : "从 AltLoad 读取配对",
                     icon: "arrow.down.doc.fill",
                     prominent: false
                 ) {
@@ -182,8 +177,8 @@ struct DVTSettingsCard: View {
             iconColor: tunnelActive ? .green : .orange,
             title: tunnelActive ? "隧道开着" : "隧道没开",
             subtitle: tunnelActive
-                ? "WireGuard 的 AltLoad 隧道开着，可以模拟。"
-                : "请打开 WireGuard，把 AltLoad 隧道打开。iPhone 同时只能开一个 VPN，开别的会把这个顶掉。"
+                ? "AltLoad 隧道"
+                : "打开 WireGuard 的 AltLoad 隧道"
         )
     }
 
@@ -217,7 +212,7 @@ struct DVTSettingsCard: View {
 
     private var simulationTitle: String {
         switch simulator.state {
-        case .idle: return "模拟没开（真实定位）"
+        case .idle: return "模拟没开"
         case .preparing: return "正在准备模拟…"
         case .running: return "模拟开着"
         case .stopping: return "正在停止模拟…"
