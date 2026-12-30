@@ -1,0 +1,64 @@
+# iRelocHelper DVT location-simulation core.
+#
+# Trimmed from AltLoad's core/Cargo.toml (altload_ffi) under the AltLoad
+# License v6.0 (see LICENSE-AltLoad.md). Based on AltLoad by mirazbakis -
+# https://github.com/mirazbakis/AltLoad
+# Removed with the sideloading/signing/install/JIT code: isideload (and its
+# vendor/ copy and [patch.crates-io] entry), rootcause, async-trait,
+# futures-util, aes-gcm, sha2, zip, apple-codesign-quick, rcgen, uuid,
+# isideload-p12-keystore, tar, flate2, lzma-rs, bzip2-rs, ruzstd, and the rsa
+# dev-dependency. idevice was a [patch.crates-io] git pin in AltLoad (to match
+# isideload's copy); here it is the direct dependency, same revision.
+
+[package]
+name = "ireloc_dvt_ffi"
+version = "0.1.0"
+edition = "2021"
+description = "C FFI for iRelocHelper: DVT location simulation over the RemotePairing tunnel (trimmed from AltLoad)"
+
+[lib]
+name = "ireloc_dvt_ffi"
+# staticlib for the iOS app; rlib so `cargo test`/tools can link it on the host.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# Device side: RemotePairing pair-verify -> TLS-PSK tunnel -> RSD, then
+# cryptexd (Developer Disk Image) and DVT location simulation.
+# core_device_proxy + heartbeat are for tunnel.rs's lockdown fallback: a
+# computer-made pairing record connects through lockdownd/CoreDeviceProxy
+# (heartbeat answered so iOS keeps it open), with or without a VPN.
+idevice = { git = "https://github.com/jkcoxson/idevice.git", rev = "49e95846", default-features = false, features = [
+  "remote_pairing",
+  "rsd",
+  "tunnel_tcp_stack",
+  "cryptexd",
+  "dvt",
+  "location_simulation",
+  "core_device_proxy",
+  "heartbeat",
+  "tcp",
+  "ring",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "fs", "time", "sync"] }
+serde_json = "1"
+# Reading lockdown pairing records / diagnosing pairing files (tunnel.rs).
+plist = "1.8"
+# The WireGuard responder for the loopback tunnel (src/loopback.rs). Same versions
+# AltLoad uses.
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+chacha20poly1305 = "0.10"
+blake2 = "0.10"
+hmac = "0.12"
+rand_core = { version = "0.6", features = ["getrandom"] }
+base64 = "0.22"
+# Socket options (src/direct.rs) and poll on Linux (src/loopback.rs).
+libc = "0.2"
+
+[dev-dependencies]
+# AsyncReadExt/AsyncWriteExt in direct.rs's test only.
+tokio = { version = "1", features = ["io-util"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"

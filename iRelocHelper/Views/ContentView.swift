@@ -188,6 +188,7 @@ struct ContentView: View {
             statusCard
             locationCard
             actionsCard
+            DVTSettingsCard(targetCoordinate: monitor.target?.clCoordinate)
         }
     }
 
@@ -345,7 +346,15 @@ struct ContentView: View {
             Button { monitor.syncSoftwareSimulation() } label: {
                 row(icon: "arrow.triangle.2.circlepath.circle.fill",
                     title: "同步开启软件模拟",
-                    subtitle: "把目标坐标发给快捷指令，软件模拟开到同一位置",
+                    subtitle: "在本 App 内直接开启，软件模拟开到同一位置",
+                    showChevron: true)
+            }
+            .buttonStyle(.plain)
+            divider
+            Button { monitor.syncSoftwareSimulationViaShortcut() } label: {
+                row(icon: "bolt.horizontal.circle.fill",
+                    title: "快捷指令兜底同步",
+                    subtitle: "直接开启失败时，用快捷指令「软件模拟锁定」同步",
                     showChevron: true)
             }
             .buttonStyle(.plain)

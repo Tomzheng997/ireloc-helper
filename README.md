@@ -132,3 +132,26 @@
 | 定位清理（应用页） | 只删疑似定位缓存，登录态/Cookie 受保护 | 不动 |
 | 隐私重置（隐私页） | 缓存/偏好/应用支持/WebKit/HTTPStorages/tmp，Documents 可选 | 清，会掉登录 |
 | 清除全部数据（隐私页） | 容器内全部普通文件，只留元数据与空目录，接近刚安装 | 全清，会掉登录 |
+
+
+## 0.3.19 软件模拟直接开启（照搬 AltLoad DVT 链路）
+
+外设锁定后，辅助 App 内直接开启 DVT 软件定位模拟到同一坐标，
+不再依赖快捷指令（快捷指令保留为兜底按钮）。链路：配对文件 →
+WireGuard 回环隧道（10.7.0.1）→ RemotePairing pair-verify →
+TLS-PSK 隧道 → RSD → DDI 挂载 → DTX LocationSimulation，
+每 3 秒重发坐标保活，断开即恢复真实定位。
+
+- `RustCore/` — Rust 核心子集（tunnel/loopback/simulate_location/
+  ensure_ddi/FFI），裁自 AltLoad core，依赖 idevice（MIT）。
+- `iRelocHelper/DVT/` — Swift 胶水：状态机、DDI 下载、隧道检测、
+  配对文件（优先经沙盒逃逸从 AltLoad 容器读取，文件导入兜底）、
+  静音音频保活、设置卡片。
+- 配对文件只存本机 App 容器，不外传。
+- 已知约束：iOS 一次只能开一个 VPN，同步开启前须切到 WireGuard
+  的 AltLoad 隧道（与日常代理互斥）；与 AltLoad/SideStore 抢
+  51820 应答端口，先绑先得；App 被系统杀掉模拟即断。
+
+Based on AltLoad by mirazbakis – https://github.com/mirazbakis/AltLoad
+（AltLoad License v6，个人非商业、自用不分发，许可见
+`RustCore/LICENSE-AltLoad.md`；idevice 为 MIT。）

@@ -7,3 +7,4 @@
 #include "pathleak.h"
 #include "ContainerList.h"
 #include "Hotd0gShim.h"
+#include "ireloc_dvt_ffi.h"

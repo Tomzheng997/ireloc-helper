@@ -7,8 +7,8 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1"
-    MARKETING_VERSION: "0.3.18"
-    CURRENT_PROJECT_VERSION: "21"
+    MARKETING_VERSION: "0.3.19"
+    CURRENT_PROJECT_VERSION: "22"
 targets:
   iRelocHelper:
     type: application
@@ -21,8 +21,8 @@ targets:
       path: Config/Info.plist
       properties:
         CFBundleDisplayName: iReloc辅助
-        CFBundleShortVersionString: "0.3.18"
-        CFBundleVersion: "21"
+        CFBundleShortVersionString: "0.3.19"
+        CFBundleVersion: "22"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -30,6 +30,10 @@ targets:
         NSLocationAlwaysAndWhenInUseUsageDescription: 后台跟进虚拟定位锁定状态与回弹报警。
         UIBackgroundModes:
           - location
+          - audio
+        NSLocalNetworkUsageDescription: 查找本机配对服务端口，用于软件定位模拟。
+        NSBonjourServices:
+          - _remotepairing._tcp
         LSApplicationQueriesSchemes:
           - ireloc
           - imeituan
@@ -59,7 +63,9 @@ targets:
         INFOPLIST_FILE: Config/Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/iRelocHelper.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: Config/iRelocHelper-Bridging-Header.h
-        HEADER_SEARCH_PATHS: $(SRCROOT)/iRelocHelper/Cache/Escape
+        HEADER_SEARCH_PATHS: $(inherited) $(SRCROOT)/iRelocHelper/Cache/Escape $(SRCROOT)/RustCore/include
+        LIBRARY_SEARCH_PATHS: $(inherited) $(SRCROOT)/build/rust
+        OTHER_LDFLAGS: $(inherited) -lireloc_dvt_ffi -lc++ -framework Security -framework SystemConfiguration -framework CoreFoundation
         CLANG_ENABLE_MODULES: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 

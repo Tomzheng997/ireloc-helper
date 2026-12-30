@@ -50,6 +50,10 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         didSet {
             UserDefaults.standard.set(softwareLockEnabled,
                                       forKey: Self.softwareLockDefaultsKey)
+            if !softwareLockEnabled {
+                // 关开关就停掉本 App 开的软件模拟，不留着继续锁。
+                DVTLocationSimulator.shared.stop()
+            }
             if let reading {
                 lockState = evaluate(reading)
             }
@@ -317,10 +321,27 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         syncSoftwareSimulation()
     }
 
-    /// 把当前目标坐标发给快捷指令「软件模拟锁定」运行，
-    /// 由里面的 AltLoad 动作把软件模拟开到同一位置。
-    /// 手动按钮也走这里，方便先验证快捷指令建对没有。
+    /// App 内直接开启 DVT 软件模拟到当前目标坐标（照搬 AltLoad 链路，
+    /// 见 iRelocHelper/DVT/）。手动按钮也走这里。
+    /// 快捷指令路线保留为兜底（syncSoftwareSimulationViaShortcut）：
+    /// 直接版首次可能卡配对文件/隧道，兜底不断粮。
     func syncSoftwareSimulation() {
+        guard let target else {
+            softwareSyncMessage = "还没有目标坐标：先在 iReloc 开始模拟，同步到目标后再开软件模拟。"
+            return
+        }
+        let coordinate = target.clCoordinate
+        lastSoftwareSyncCoordinate = coordinate
+        lastSoftwareSyncAt = Date()
+        DVTLocationSimulator.shared.start(latitude: coordinate.latitude,
+                                         longitude: coordinate.longitude)
+        softwareSyncMessage =
+            "已在本 App 内直接开启软件模拟到目标位置；外设掉了也能继续锁定。状态看下方「软件模拟（直接开启）」卡片。"
+    }
+
+    /// 兜底：把当前目标坐标发给快捷指令「软件模拟锁定」运行，
+    /// 由里面的 AltLoad 动作把软件模拟开到同一位置。
+    func syncSoftwareSimulationViaShortcut() {
         guard let target else {
             softwareSyncMessage = "还没有目标坐标：先在 iReloc 开始模拟，同步到目标后再开软件模拟。"
             return

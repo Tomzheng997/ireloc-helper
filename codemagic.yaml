@@ -2,12 +2,36 @@ workflows:
   ios-unsigned:
     name: Build unsigned IPA
     instance_type: mac_mini_m2
-    max_build_duration: 30
+    max_build_duration: 60
     environment:
       xcode: latest
       vars:
         XCODE_PROJECT: iRelocHelper.xcodeproj
+      # Codemagic caches these paths between builds (same set as the
+      # GitHub Actions cargo cache). Cache is keyed by Codemagic itself,
+      # not by Cargo.lock hash, so a dependency bump may restore a stale
+      # target/ — cargo still rebuilds whatever changed, just slower.
+      cache:
+        cache_paths:
+          - $HOME/.cargo/registry
+          - $HOME/.cargo/git
+          - RustCore/target
     scripts:
+      # Codemagic's mac_mini_m2 image has no Rust toolchain preinstalled,
+      # so install rustup here. Each script step runs in a fresh shell,
+      # which is why build-rust.sh re-sources ~/.cargo/env itself.
+      - name: Install Rust toolchain
+        script: |
+          if [ -f "$HOME/.cargo/env" ]; then . "$HOME/.cargo/env"; fi
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain stable
+            . "$HOME/.cargo/env"
+          fi
+          rustup target add aarch64-apple-ios
+          rustc --version && cargo --version
+      - name: Build Rust staticlib
+        script: bash scripts/build-rust.sh
       - name: Install XcodeGen
         script: |
           if ! command -v xcodegen >/dev/null 2>&1; then
