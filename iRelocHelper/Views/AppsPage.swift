@@ -11,6 +11,8 @@ struct AppsPage: View {
     @State private var manualBundleID = ""
     @State private var manualName = ""
     @State private var searchText = ""
+    /// 扫描列表默认收起：几百个应用全展开时，下面的日志要划很久才够得到。
+    @State private var scannedExpanded = false
     @State private var confirmAction: ConfirmAction?
 
     private enum ConfirmAction: Identifiable {
@@ -376,6 +378,24 @@ struct AppsPage: View {
                     manager.scanApps()
                 }
                 if !manager.scannedApps.isEmpty {
+                    Button {
+                        scannedExpanded.toggle()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: scannedExpanded
+                                ? "chevron.down" : "chevron.right")
+                            Text(scannedExpanded
+                                ? "收起应用列表（\(manager.scannedApps.count) 个）"
+                                : "展开应用列表（\(manager.scannedApps.count) 个）")
+                                .font(.system(size: 21, weight: .semibold))
+                            Spacer()
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .foregroundColor(primary)
+                    }
+                    .accessibilityLabel(scannedExpanded ? "收起应用列表" : "展开应用列表")
+                }
+                if scannedExpanded && !manager.scannedApps.isEmpty {
                     TextField("搜索应用名或 bundle ID", text: $searchText)
                         .font(.title3)
                         .frame(minHeight: 56)
@@ -440,7 +460,9 @@ struct AppsPage: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).font(.system(size: 21, weight: .semibold))
-                Text(bundleID).font(.body).foregroundColor(secondaryText)
+                if name != bundleID {
+                    Text(bundleID).font(.body).foregroundColor(secondaryText)
+                }
             }
             Spacer()
             Button {

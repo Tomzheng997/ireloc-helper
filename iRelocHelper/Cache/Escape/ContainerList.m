@@ -76,6 +76,63 @@ containerListFromLaunchServices(NSString **summary) {
     return map.count ? [map copy] : nil;
 }
 
+NSDictionary<NSString *, NSString *> *
+appNamesFromLaunchServices(void) {
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL appsSel = NSSelectorFromString(@"allInstalledApplications");
+    if (!workspaceClass || ![workspaceClass respondsToSelector:defaultSel]) {
+        return nil;
+    }
+    NSMutableDictionary<NSString *, NSString *> *names =
+        [NSMutableDictionary new];
+    @try {
+        id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+        id workspace = send(workspaceClass, defaultSel);
+        if (![workspace respondsToSelector:appsSel]) return nil;
+        NSArray *apps = send(workspace, appsSel);
+        SEL idSel = NSSelectorFromString(@"bundleIdentifier");
+        SEL nameSel = NSSelectorFromString(@"localizedName");
+        SEL shortNameSel = NSSelectorFromString(@"localizedShortName");
+        SEL bundleURLSel = NSSelectorFromString(@"bundleURL");
+        for (id app in [apps isKindOfClass:NSArray.class] ? apps : @[]) {
+            if (![app respondsToSelector:idSel]) continue;
+            NSString *bid = send(app, idSel);
+            if (![bid isKindOfClass:NSString.class] || bid.length == 0) {
+                continue;
+            }
+            NSString *name = nil;
+            if ([app respondsToSelector:nameSel]) {
+                name = send(app, nameSel);
+            }
+            if (![name isKindOfClass:NSString.class] || name.length == 0) {
+                if ([app respondsToSelector:shortNameSel]) {
+                    name = send(app, shortNameSel);
+                }
+            }
+            if (![name isKindOfClass:NSString.class] || name.length == 0) {
+                // 兜底：读 .app 包里 Info.plist 的显示名
+                NSURL *bundleURL = [app respondsToSelector:bundleURLSel]
+                    ? send(app, bundleURLSel) : nil;
+                if ([bundleURL isKindOfClass:NSURL.class]) {
+                    NSDictionary *info = [NSDictionary
+                        dictionaryWithContentsOfURL:
+                            [bundleURL URLByAppendingPathComponent:
+                                @"Info.plist"]];
+                    name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"];
+                }
+            }
+            if ([name isKindOfClass:NSString.class] && name.length > 0 &&
+                ![name isEqualToString:bid]) {
+                names[bid] = name;
+            }
+        }
+    } @catch (NSException *exception) {
+        return names.count ? [names copy] : nil;
+    }
+    return names.count ? [names copy] : nil;
+}
+
 typedef void *(*cq_create_fn)(void);
 typedef void (*cq_set_u64_fn)(void *, uint64_t);
 typedef void (*cq_iterate_fn)(void *, bool (^)(void *));

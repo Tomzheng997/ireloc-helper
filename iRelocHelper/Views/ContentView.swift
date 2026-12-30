@@ -325,8 +325,8 @@ struct ContentView: View {
                     Text("软件模拟锁定")
                         .font(.system(size: 22, weight: .semibold))
                     Text(monitor.softwareLockEnabled
-                        ? "已开启：外设失效后软件模拟继续锁定"
-                        : "打开后软件模拟坐标也算锁定")
+                        ? "已开启：外设一锁定就同步开启软件模拟"
+                        : "打开后外设锁定即同步软件模拟")
                         .font(.title3)
                         .foregroundColor(onSurfaceVariant)
                 }
@@ -338,6 +338,21 @@ struct ContentView: View {
             }
             .padding(.horizontal, 20)
             .frame(minHeight: 76)
+            if let syncMessage = monitor.softwareSyncMessage {
+                Text(syncMessage)
+                    .font(.body)
+                    .foregroundColor(onSurfaceVariant)
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            divider
+            Button { monitor.syncSoftwareSimulation() } label: {
+                row(icon: "arrow.triangle.2.circlepath.circle.fill",
+                    title: "同步开启软件模拟",
+                    subtitle: "把目标坐标发给快捷指令，软件模拟开到同一位置",
+                    showChevron: true)
+            }
+            .buttonStyle(.plain)
             divider
             Button {
                 if let url = URL(string: "altload://location") {

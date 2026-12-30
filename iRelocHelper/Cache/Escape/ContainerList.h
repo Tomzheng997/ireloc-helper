@@ -18,6 +18,11 @@ NS_ASSUME_NONNULL_BEGIN
 NSDictionary<NSString *, NSString *> *_Nullable
     containerListFromLaunchServices(NSString *_Nullable *_Nullable summary);
 
+/// LaunchServices：{ bundle ID: 应用显示名 }，拿不到返回 nil。
+/// 列表里显示应用名而不是一串包名，靠这个。
+NSDictionary<NSString *, NSString *> *_Nullable
+    appNamesFromLaunchServices(void);
+
 /// 容器管理器：数据容器路径数组（/var/mobile/Containers/Data/Application/<UUID>），
 /// 拿不到返回 nil。
 NSArray<NSString *> *_Nullable

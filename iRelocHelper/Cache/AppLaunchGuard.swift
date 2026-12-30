@@ -242,11 +242,13 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
         // 先用上次枚举缓存的容器映射填充可选列表，打开页面不用等扫描。
         if let map = UserDefaults.standard
             .dictionary(forKey: "worseQuery.containerMap.v1") as? [String: String] {
-            scannedApps = map.keys.sorted().map { bundleID in
+            let names = appNamesFromLaunchServices() ?? [:]
+            scannedApps = map.keys.map { bundleID in
                 TargetApp(bundleID: bundleID,
-                          displayName: KnownApps.name(forBundleID: bundleID) ?? bundleID,
+                          displayName: KnownApps.name(forBundleID: bundleID)
+                              ?? names[bundleID] ?? bundleID,
                           containerUUID: (map[bundleID] as NSString?)?.lastPathComponent)
-            }
+            }.sorted { $0.displayName < $1.displayName }
         }
     }
 
@@ -947,13 +949,14 @@ final class AppLaunchGuard: NSObject, ObservableObject, CLLocationManagerDelegat
             guard let self else { return "" }
             let apps = try self.provider.listApps()
             self.provider.releaseActive()
+            let names = appNamesFromLaunchServices() ?? [:]
             let named = apps.map { app in
                 TargetApp(
                     bundleID: app.bundleID,
                     displayName: KnownApps.name(forBundleID: app.bundleID)
-                        ?? app.displayName,
+                        ?? names[app.bundleID] ?? app.displayName,
                     containerUUID: app.containerUUID)
-            }
+            }.sorted { $0.displayName < $1.displayName }
             DispatchQueue.main.async { self.scannedApps = named }
             return "扫描完成，找到 \(named.count) 个应用，点加号就能选为指定应用。"
         }
