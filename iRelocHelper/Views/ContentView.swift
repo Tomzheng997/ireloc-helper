@@ -80,14 +80,29 @@ struct ContentView: View {
 
     private var topBar: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("iReloc 辅助")
-                .font(.system(size: 34, weight: .bold))
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("iReloc 辅助")
+                    .font(.system(size: 34, weight: .bold))
+                Text(Self.versionText)
+                    .font(.title3)
+                    .foregroundColor(onSurfaceVariant)
+                    .accessibilityLabel("版本 \(Self.versionText)")
+            }
             Text(statusInfo.detail)
                 .font(.title3)
                 .foregroundColor(onSurfaceVariant)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, 8)
+    }
+
+    /// 版本号从 Bundle 读，不硬编码，如「版本 0.3.19（22）」。
+    private static var versionText: String {
+        let version = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(
+            forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        return "版本 \(version)（\(build)）"
     }
 
     private var floatingIsland: some View {
