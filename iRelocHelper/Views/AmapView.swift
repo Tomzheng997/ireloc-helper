@@ -14,7 +14,7 @@ struct AmapView: UIViewRepresentable {
         map.showsCompass = false
         map.showsScale = false
         let overlay = MKTileOverlay(
-            urlTemplate: "https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}"
+            urlTemplate: "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}"
         )
         overlay.canReplaceMapContent = true
         map.addOverlay(overlay, level: .aboveLabels)
