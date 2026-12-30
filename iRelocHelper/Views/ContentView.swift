@@ -7,7 +7,6 @@ import CoreLocation
 struct ContentView: View {
     @EnvironmentObject private var monitor: LocationMonitor
     @Environment(\.colorScheme) private var colorScheme
-    @StateObject private var vpn = VPNManager()
     @StateObject private var appGuard = AppLaunchGuard()
 
     @State private var tab: Tab = .home
@@ -16,14 +15,12 @@ struct ContentView: View {
         case home = "首页"
         case apps = "应用"
         case privacy = "隐私"
-        case vpn = "拦截"
 
         var icon: String {
             switch self {
             case .home: return "house.fill"
             case .apps: return "square.grid.2x2.fill"
             case .privacy: return "hand.raised.fill"
-            case .vpn: return "shield.fill"
             }
         }
     }
@@ -58,7 +55,6 @@ struct ContentView: View {
                     case .home: homePage
                     case .apps: AppsPage(manager: appGuard)
                     case .privacy: PrivacyPage(manager: appGuard)
-                    case .vpn: vpnPage
                     }
                     if let message = monitor.lastErrorMessage {
                         Text(message)
@@ -411,60 +407,6 @@ struct ContentView: View {
         default:
             return "正在等待系统下发坐标。"
         }
-    }
-
-    // MARK: - 拦截页（VPN）
-
-    private var vpnPage: some View {
-        VStack(spacing: 20) {
-            card(title: "VPN 拦截定位核验") {
-                HStack(spacing: 16) {
-                    Image(systemName: "shield.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(primary)
-                        .frame(width: 48, height: 48)
-                        .background(primaryContainer)
-                        .clipShape(Circle())
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("拦截 gs-loc 域名")
-                            .font(.system(size: 22, weight: .semibold))
-                        Text(vpn.statusText)
-                            .font(.title3)
-                            .foregroundColor(vpn.isOn ? .green : onSurfaceVariant)
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { vpn.isOn },
-                        set: { _ in Task { await vpn.toggle() } }
-                    ))
-                    .labelsHidden()
-                    .tint(primary)
-                    .accessibilityLabel("开启 VPN 拦截")
-                }
-                .padding(.horizontal, 20)
-                .frame(minHeight: 76)
-                divider
-                row(icon: "hand.raised.fill", title: "已拦截",
-                    subtitle: "只拦定位核验域名，其他流量直连",
-                    value: "\(vpn.interceptCount) 次")
-                if let error = vpn.lastError {
-                    Text(error)
-                        .font(.title3)
-                        .foregroundColor(.red)
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 16)
-                }
-            }
-            if !vpn.recentIntercepts.isEmpty {
-                card(title: "最近拦截") {
-                    ForEach(Array(vpn.recentIntercepts.enumerated()), id: \.offset) { index, line in
-                        if index > 0 { divider }
-                        row(icon: "shield.slash", title: line)
-                    }
-                }
-            }
-        }
-        .onAppear { vpn.refreshLog() }
     }
 
     // MARK: - 动作

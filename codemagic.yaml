@@ -35,12 +35,6 @@ workflows:
           APP=$(find build -name 'iRelocHelper.app' -path '*Release-iphoneos*' | head -1)
           echo "APP=$APP"
           test -n "$APP"
-          for APPEX in "$APP"/PlugIns/*.appex; do
-            [ -e "$APPEX" ] || continue
-            codesign --force --sign - \
-              --entitlements Config/PacketTunnel.entitlements "$APPEX"
-            echo "signed appex: $APPEX"
-          done
           codesign --force --sign - \
             --entitlements Config/iRelocHelper.entitlements "$APP"
           codesign -d --entitlements :- "$APP" || true
