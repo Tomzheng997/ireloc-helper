@@ -58,12 +58,12 @@ struct ContentView: View {
                     }
                     if let message = monitor.lastErrorMessage {
                         Text(message)
-                            .font(.title3)
+                            .font(.system(size: 15))
                             .foregroundColor(.red)
                             .accessibilityLabel("错误提示：\(message)")
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 120)
             }
@@ -82,14 +82,14 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("iReloc 辅助")
-                    .font(.system(size: 34, weight: .bold))
+                    .font(.system(size: 24, weight: .bold))
                 Text(Self.versionText)
-                    .font(.title3)
+                    .font(.system(size: 15))
                     .foregroundColor(onSurfaceVariant)
                     .accessibilityLabel("版本 \(Self.versionText)")
             }
             Text(statusInfo.detail)
-                .font(.title3)
+                .font(.system(size: 15))
                 .foregroundColor(onSurfaceVariant)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -113,10 +113,10 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                         if tab == item {
                             Text(item.rawValue)
-                                .font(.system(size: 20, weight: .bold))
+                                .font(.system(size: 16, weight: .bold))
                         }
                     }
                     .foregroundColor(tab == item ? onPrimaryContainer : onSurfaceVariant)
@@ -143,9 +143,9 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let title {
                 Text(title)
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: 17, weight: .bold))
                     .foregroundColor(primary)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 16)
                     .padding(.top, 18)
                     .padding(.bottom, 6)
             }
@@ -153,7 +153,7 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(surfaceContainer)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     private func row(icon: String, title: String, subtitle: String? = nil,
@@ -161,24 +161,24 @@ struct ContentView: View {
                      showChevron: Bool = false) -> some View {
         HStack(spacing: 16) {
             Image(systemName: icon)
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(primary)
-                .frame(width: 48, height: 48)
+                .frame(width: 36, height: 36)
                 .background(primaryContainer)
                 .clipShape(Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                 if let subtitle {
                     Text(subtitle)
-                        .font(.title3)
+                        .font(.system(size: 15))
                         .foregroundColor(onSurfaceVariant)
                 }
             }
             Spacer()
             if let value {
                 Text(value)
-                    .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 16, weight: .semibold, design: .monospaced))
                     .foregroundColor(valueColor)
             }
             if showChevron {
@@ -187,19 +187,19 @@ struct ContentView: View {
                     .foregroundColor(onSurfaceVariant)
             }
         }
-        .padding(.horizontal, 20)
-        .frame(minHeight: 76)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 56)
         .contentShape(Rectangle())
     }
 
     private var divider: some View {
-        Divider().padding(.leading, 84)
+        Divider().padding(.leading, 68)
     }
 
     // MARK: - 首页
 
     private var homePage: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 14) {
             statusCard
             locationCard
             actionsCard
@@ -211,16 +211,16 @@ struct ContentView: View {
         let info = statusInfo
         return HStack(spacing: 18) {
             Image(systemName: info.icon)
-                .font(.system(size: 34, weight: .bold))
+                .font(.system(size: 24, weight: .bold))
                 .foregroundColor(info.foreground)
-                .frame(width: 72, height: 72)
+                .frame(width: 52, height: 52)
                 .background(info.background)
                 .clipShape(Circle())
             VStack(alignment: .leading, spacing: 4) {
                 Text(info.title)
-                    .font(.system(size: 32, weight: .bold))
+                    .font(.system(size: 24, weight: .bold))
                 Text(info.detail)
-                    .font(.title3)
+                    .font(.system(size: 15))
                     .foregroundColor(onSurfaceVariant)
             }
             Spacer()
@@ -228,7 +228,7 @@ struct ContentView: View {
         .padding(22)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(surfaceContainer)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(info.title)。\(info.detail)")
     }
@@ -325,14 +325,14 @@ struct ContentView: View {
             divider
             HStack(spacing: 16) {
                 Image(systemName: "lock.rotation")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(primary)
-                    .frame(width: 48, height: 48)
+                    .frame(width: 36, height: 36)
                     .background(primaryContainer)
                     .clipShape(Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text("软件模拟锁定")
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                 }
                 Spacer()
                 Toggle("", isOn: $monitor.softwareLockEnabled)
@@ -340,8 +340,8 @@ struct ContentView: View {
                     .tint(primary)
                     .accessibilityLabel("软件模拟锁定")
             }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 76)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 56)
             divider
             Button { monitor.syncSoftwareSimulation() } label: {
                 row(icon: "arrow.triangle.2.circlepath.circle.fill",
@@ -362,14 +362,14 @@ struct ContentView: View {
             divider
             HStack(spacing: 16) {
                 Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(primary)
-                    .frame(width: 48, height: 48)
+                    .frame(width: 36, height: 36)
                     .background(primaryContainer)
                     .clipShape(Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text("自动同步模拟位置")
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                 }
                 Spacer()
                 Toggle("", isOn: $monitor.autoSyncSimulatedLocation)
@@ -377,8 +377,8 @@ struct ContentView: View {
                     .tint(primary)
                     .accessibilityLabel("自动同步模拟位置")
             }
-            .padding(.horizontal, 20)
-            .frame(minHeight: 76)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 56)
         }
     }
 

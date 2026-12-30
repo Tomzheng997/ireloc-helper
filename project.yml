@@ -7,8 +7,8 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1"
-    MARKETING_VERSION: "0.3.21"
-    CURRENT_PROJECT_VERSION: "24"
+    MARKETING_VERSION: "0.3.22"
+    CURRENT_PROJECT_VERSION: "25"
 targets:
   iRelocHelper:
     type: application
@@ -23,8 +23,8 @@ targets:
       path: Config/Info.plist
       properties:
         CFBundleDisplayName: iReloc辅助
-        CFBundleShortVersionString: "0.3.21"
-        CFBundleVersion: "24"
+        CFBundleShortVersionString: "0.3.22"
+        CFBundleVersion: "25"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

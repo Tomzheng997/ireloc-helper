@@ -57,9 +57,9 @@ struct DVTSettingsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("软件定位模拟")
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 17, weight: .bold))
                 .foregroundColor(primary)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
                 .padding(.top, 18)
                 .padding(.bottom, 6)
 
@@ -112,19 +112,19 @@ struct DVTSettingsCard: View {
                     showImporter = true
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 16)
 
             Text("Based on AltLoad by mirazbakis – https://github.com/mirazbakis/AltLoad")
-                .font(.title3)
+                .font(.system(size: 15))
                 .foregroundColor(onSurfaceVariant)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
                 .padding(.bottom, 18)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(surfaceContainer)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: Self.pairingFileTypes
@@ -225,29 +225,29 @@ struct DVTSettingsCard: View {
     private func row(icon: String, iconColor: Color, title: String, subtitle: String) -> some View {
         HStack(alignment: .top, spacing: 16) {
             Image(systemName: icon)
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(iconColor)
-                .frame(width: 48, height: 48)
+                .frame(width: 36, height: 36)
                 .background(primaryContainer)
                 .clipShape(Circle())
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                 Text(subtitle)
-                    .font(.title3)
+                    .font(.system(size: 15))
                     .foregroundColor(onSurfaceVariant)
             }
             Spacer()
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .frame(minHeight: 76)
+        .frame(minHeight: 56)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title)。\(subtitle)")
     }
 
     private var divider: some View {
-        Divider().padding(.leading, 84)
+        Divider().padding(.leading, 68)
     }
 
     private func bigButton(
@@ -260,17 +260,17 @@ struct DVTSettingsCard: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .multilineTextAlignment(.leading)
                 Spacer()
             }
             .foregroundColor(
                 destructive ? .red : (prominent ? onPrimaryContainer : primary)
             )
-            .padding(.horizontal, 20)
-            .frame(maxWidth: .infinity, minHeight: 64)
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 50)
             .background(prominent ? primaryContainer : Color(.tertiarySystemBackground))
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
