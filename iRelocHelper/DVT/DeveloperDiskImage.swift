@@ -4,7 +4,7 @@ import os
 /// 开发者磁盘镜像（Developer Disk Image，DDI）。
 ///
 /// iOS 17+ 做 DVT 软件定位模拟前，手机要先挂载一份开发者镜像。
-/// 镜像文件从公开仓库下载一次，存在本 App 的 Application Support/
+/// 镜像文件打包在 App 里（Resources/DDI），首次拷到 Application Support/
 /// DeveloperDiskImage 里，之后每次模拟直接用本地这份，不再下载。
 ///
 /// 照 AltLoad（mirazbakis/AltLoad）的 DeveloperDiskImage 改写：
@@ -61,6 +61,8 @@ enum DeveloperDiskImage {
         progress: @escaping @MainActor (String, Double?) -> Void = { _, _ in }
     ) async throws -> URL {
         let dir = directory
+        // 镜像已打包进 App（Resources/DDI），先从包里拷，不联网。
+        copyBundledFiles(to: dir)
         let missing = missingFiles
         guard !missing.isEmpty else { return dir }
 
@@ -88,6 +90,21 @@ enum DeveloperDiskImage {
         }
         await progress("开发者镜像准备好了。", 1)
         return dir
+    }
+
+    /// 把 App 包内 Resources/DDI 里的镜像文件拷到存放目录（已有的不覆盖）。
+    private static func copyBundledFiles(to dir: URL) {
+        for name in files {
+            let destination = dir.appendingPathComponent(name)
+            guard !FileManager.default.fileExists(atPath: destination.path) else { continue }
+            let ext = (name as NSString).pathExtension
+            let base = (name as NSString).deletingPathExtension
+            let bundled = Bundle.main.url(forResource: base, withExtension: ext, subdirectory: "DDI")
+                ?? Bundle.main.url(forResource: base, withExtension: ext)
+            if let bundled {
+                try? FileManager.default.copyItem(at: bundled, to: destination)
+            }
+        }
     }
 
     /// 从三个镜像源依次尝试下载一个文件，成功返回临时文件地址。
