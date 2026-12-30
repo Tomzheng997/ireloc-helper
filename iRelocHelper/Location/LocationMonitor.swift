@@ -297,12 +297,21 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         return .waiting
     }
 
-    /// 外设锁定一成立就把同一坐标同步开启软件模拟：两条路线同时
-    /// 锁在同一位置，外设掉了软件模拟还在，不用等失效再接管。
-    /// 只在目标变化时触发一次。
+    /// 外设掉了才开启软件模拟接管。平时绝不启动：软件模拟会话和
+    /// 隧道应答端会干扰 iReloc 外设注入、也会抢 AltLoad 的端口。
+    /// 同一目标只接管一次，外设重新锁定后重置。
     private func syncSoftwareSimulationIfNeeded(_ reading: LocationReading) {
-        guard softwareLockEnabled, reading.isProducedByAccessory,
-              case .locked = lockState, let target else { return }
+        if case .locked = lockState {
+            lastSoftwareSyncCoordinate = nil
+            return
+        }
+        let needsTakeover: Bool
+        switch lockState {
+        case .waitingSoftwareTakeover, .rebounded: needsTakeover = true
+        default: needsTakeover = false
+        }
+        guard softwareLockEnabled, needsTakeover, hasLockedOnce,
+              let target else { return }
         if let last = lastSoftwareSyncCoordinate,
            Self.distance(from: last, to: target.clCoordinate)
                <= Self.lockDistanceThreshold {
