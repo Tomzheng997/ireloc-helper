@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreLocation
+import MapKit
 
 /// 主界面：LSPosed 管理器式 Material 3 模板风格。
 /// 一组一卡、图标 + 标题 + 灰色副标题列表行、底部悬浮岛胶囊导航、
@@ -201,6 +202,7 @@ struct ContentView: View {
     private var homePage: some View {
         VStack(spacing: 14) {
             statusCard
+            mapCard
             locationCard
             actionsCard
             DVTSettingsCard(targetCoordinate: monitor.target?.clCoordinate)
@@ -269,6 +271,28 @@ struct ContentView: View {
                     "暂无读数",
                     "location.slash", .yellow, .black)
         }
+    }
+
+    private var mapCard: some View {
+        let center = monitor.reading?.coordinate
+            ?? monitor.target?.clCoordinate
+            ?? CLLocationCoordinate2D(latitude: 31.3968, longitude: 121.3763)
+        return Map(initialPosition: .region(MKCoordinateRegion(
+            center: center,
+            span: MKCoordinateSpan(latitudeDelta: 0.02, longitudeDelta: 0.02)
+        ))) {
+            if let reading = monitor.reading {
+                Marker("当前位置", coordinate: reading.coordinate)
+                    .tint(.blue)
+            }
+            if let target = monitor.target {
+                Marker("目标", coordinate: target.clCoordinate)
+                    .tint(.green)
+            }
+        }
+        .frame(height: 220)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .id("\(center.latitude),\(center.longitude)")
     }
 
     private var locationCard: some View {
