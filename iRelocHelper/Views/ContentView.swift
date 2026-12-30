@@ -239,40 +239,37 @@ struct ContentView: View {
         case .locked(let distance):
             return ("已锁定",
                     monitor.targetIsSynced
-                        ? "已自动同步当前模拟位置为目标，距目标 \(formatDistance(distance))。"
-                        : "距目标 \(formatDistance(distance))，外设标记正常。",
+                        "距目标 \(formatDistance(distance))",
                     "lock.fill", .green, .white)
         case .lockedSoftware(let distance):
             return ("已锁定（软件模拟）",
-                    "距目标 \(formatDistance(distance))。来源是软件模拟，部分 App 能识别这个标记。",
+                    "距目标 \(formatDistance(distance))",
                     "lock.fill", .orange, .white)
         case .waitingSoftwareTakeover(let distance):
             return ("等待软件模拟接管",
-                    "外设模拟已失效，正在等软件模拟坐标接管锁定（距目标 \(formatDistance(distance))）。请确认 AltLoad 位置模拟已在目标坐标运行。",
+                    "距目标 \(formatDistance(distance))",
                     "hourglass", .orange, .black)
         case .rebounded(let distance):
             return ("已回弹",
                     monitor.softwareLockEnabled
-                        ? "曾锁定，现距目标 \(formatDistance(distance))。软件模拟还没接管：确认 AltLoad 位置模拟已在目标坐标运行，或重新启动 iReloc。"
-                        : "曾锁定，现距目标 \(formatDistance(distance))。请重新启动 iReloc，必要时手动关开一次系统定位服务。",
+                        "距目标 \(formatDistance(distance))，请重新启动 iReloc",
                     "exclamationmark.triangle.fill", .red, .white)
         case .simulatedBySoftware:
             return ("软件模拟",
                     monitor.targetIsSynced
-                        ? "当前坐标带软件模拟标记，已自动同步为目标。"
-                        : "当前坐标带软件模拟标记，不是 iReloc 的外设路线。",
+                        "已同步为目标",
                     "exclamationmark.triangle.fill", .orange, .black)
         case .waiting:
             return ("等待锁定",
-                    "有目标坐标，系统还没采纳到目标附近。",
+                    "等系统采纳",
                     "hourglass", .yellow, .black)
         case .noTarget:
             return ("未设目标",
-                    "在 iReloc 开始模拟后，会自动同步当前模拟位置为目标，不用手动填坐标。",
+                    "启动 iReloc 后自动同步",
                     "mappin.slash", .yellow, .black)
         case .unknown:
             return ("等待定位",
-                    "还没有拿到系统定位读数。",
+                    "暂无读数",
                     "location.slash", .yellow, .black)
         }
     }

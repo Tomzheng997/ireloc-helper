@@ -113,10 +113,10 @@ struct AppsPage: View {
                 .font(.system(size: 22, weight: .bold))
                 .foregroundColor(primary)
             if manager.canLockInBackground {
-                Text("它写好最新定位缓存后，本 App 会在后台自动锁定，你不用切回来、不用重启。")
+                Text("后台自动锁定中")
                     .font(.title3)
             } else {
-                Text("本 App 的定位权限还不是「始终」，后台会被系统挂起，暂时只能等你切回本 App 时自动锁定。去设置里把定位改成「始终」，以后就不用切回了。")
+                Text("定位权限请设为「始终」")
                     .font(.title3)
                 smallButton(title: "去设置改定位权限", icon: "gearshape.fill") {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -146,9 +146,9 @@ struct AppsPage: View {
             Text("指定应用定位缓存")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundColor(primary)
-            Text("选好应用后，点「清理并启动」会先备份并清除它的定位缓存，再打开它，迫使它重新获取最新定位。它写好缓存后，本 App 在后台自动锁定这份最新缓存，你不用切回来、不用重启；以后每次启动都会放回这份锁定缓存。后台自动锁定需要把本 App 的定位权限选成「始终」。")
+            Text("清理前先把目标应用从后台划掉")
                 .font(.title3)
-            Text("清理前请先把目标应用从后台划掉。iOS 不允许后台拦截别的应用启动，所以启动入口用这里的按钮，或快捷指令里的「清理指定应用定位缓存」动作。")
+            Text("定位权限请设为「始终」")
                 .font(.title3)
                 .foregroundColor(secondaryText)
         }
@@ -165,7 +165,7 @@ struct AppsPage: View {
             Text("已选应用")
                 .font(.system(size: 24, weight: .bold))
             if manager.guarded.isEmpty {
-                Text("还没有选应用。在下方常用应用里点一个，或扫描已装应用后添加。")
+                Text("还没有选应用")
                     .font(.title3)
                     .foregroundColor(secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -370,7 +370,7 @@ struct AppsPage: View {
                 Text("扫描已装应用")
                     .font(.system(size: 21, weight: .semibold))
                     .foregroundColor(primary)
-                Text("首次扫描可能要几分钟。扫描结果会缓存，以后打开页面直接可选。")
+                Text("首次扫描较慢")
                     .font(.body)
                     .foregroundColor(secondaryText)
                 bigButton(title: "扫描已装应用", icon: "magnifyingglass",
@@ -485,7 +485,7 @@ struct AppsPage: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("日志与自检")
                 .font(.system(size: 24, weight: .bold))
-            Text("每一步成没成、卡在哪都记在这里。没生效时先点一键自检，再把日志复制发给助手看。")
+            Text("没生效先点一键自检")
                 .font(.body)
                 .foregroundColor(secondaryText)
             bigButton(title: "一键自检", icon: "stethoscope", prominent: true) {
@@ -500,7 +500,7 @@ struct AppsPage: View {
                 }
             }
             if manager.logs.isEmpty {
-                Text("暂无日志。点一键自检，或做一次预览/清理，这里就会有记录。")
+                Text("暂无日志")
                     .font(.body)
                     .foregroundColor(secondaryText)
             } else {

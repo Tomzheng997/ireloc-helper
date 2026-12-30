@@ -116,17 +116,17 @@ struct PrivacyPage: View {
             Text("隐私模式")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundColor(primary)
-            Text("对选中的应用做强重置：清掉它的缓存、偏好设置、应用支持文件、WebKit 与 HTTPStorages（Cookie/会话）和 tmp，让它尽量像刚装上一样重新开始。会退出登录、清 Cookie。先全部备份再删，备份不够空间或任一文件备份失败就一个都不删，之后可还原。")
+            Text("会退出登录。先备份再删，可还原。")
                 .font(.title3)
-            Text("重置前请先把目标应用从后台划掉，否则它退出时可能把内存里的旧数据写回。")
+            Text("重置前先把目标应用从后台划掉")
                 .font(.title3)
                 .foregroundColor(secondaryText)
-            Text("另外还有更强的一档「清除全部数据」：像安卓清除存储那样，把容器内全部文件清掉（文档、下载、数据库、设置全清），恢复到接近刚安装。同样先全部备份再删，可还原。")
+            Text("更强一档见下方「清除全部数据」")
                 .font(.title3)
             Divider()
             Text("清不掉的（如实说明）")
                 .font(.system(size: 21, weight: .bold))
-            Text("这不等于换了一台新手机。IDFV 清不掉，要删掉同一厂商的全部应用再重装才会换；钥匙串、DeviceCheck / App Attest、机型和系统版本是系统层标识，文件层面改不了；登录账号、IP、Wi-Fi 等旁证也不在这里管。认真做设备指纹的应用仍可能认出是同一台设备。清除全部数据也一样：定位/相册等系统权限（TCC）不在容器里，清完权限还在，权限弹窗可能不会重新出现，这一点和安卓不一样。")
+            Text("IDFV、钥匙串、系统权限清不掉")
                 .font(.title3)
                 .foregroundColor(secondaryText)
         }
@@ -143,7 +143,7 @@ struct PrivacyPage: View {
             Text("已选应用")
                 .font(.system(size: 24, weight: .bold))
             if manager.guarded.isEmpty {
-                Text("还没有选应用。先去底部「应用」页添加指定应用，再回这里打开它的隐私模式。")
+                Text("先去「应用」页添加")
                     .font(.title3)
                     .foregroundColor(secondaryText)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -179,7 +179,7 @@ struct PrivacyPage: View {
                       isOn: binding(app, \.privacyIncludeDocuments))
 
             if !app.privacyModeEnabled {
-                Text("隐私模式开关没打开，强重置按钮暂时不能用，避免误触。")
+                Text("先打开隐私模式开关")
                     .font(.body)
                     .foregroundColor(secondaryText)
             }
@@ -206,7 +206,7 @@ struct PrivacyPage: View {
             Text("清除全部数据（更强一档）")
                 .font(.system(size: 21, weight: .bold))
                 .foregroundColor(.red)
-            Text("容器内全部文件全清，恢复到接近刚安装。系统权限、钥匙串、IDFV 清不掉，权限弹窗可能不会重新出现。")
+            Text("全部文件全清，先备份可还原")
                 .font(.body)
                 .foregroundColor(secondaryText)
             destructiveButton(title: "清除全部数据并启动",
@@ -355,7 +355,7 @@ struct PrivacyPage: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("隐私清单（要手动配合）")
                 .font(.system(size: 24, weight: .bold))
-            Text("下面这些本 App 代替不了，按钮只打开系统设置，开关要你自己拨，不做假开关：")
+            Text("按钮打开系统设置")
                 .font(.title3)
                 .foregroundColor(secondaryText)
             checklistItem(
@@ -382,7 +382,7 @@ struct PrivacyPage: View {
                     UIApplication.shared.open(url)
                 }
             }
-            Text("这个按钮打开的是本 App 的系统设置页；跟踪、定位等总开关在设置首页的「隐私与安全性」里。")
+            Text("总开关在「隐私与安全性」")
                 .font(.body)
                 .foregroundColor(secondaryText)
         }
