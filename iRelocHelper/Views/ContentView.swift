@@ -238,8 +238,7 @@ struct ContentView: View {
         switch monitor.lockState {
         case .locked(let distance):
             return ("已锁定",
-                    monitor.targetIsSynced
-                        "距目标 \(formatDistance(distance))",
+                    "距目标 \(formatDistance(distance))",
                     "lock.fill", .green, .white)
         case .lockedSoftware(let distance):
             return ("已锁定（软件模拟）",
@@ -251,13 +250,11 @@ struct ContentView: View {
                     "hourglass", .orange, .black)
         case .rebounded(let distance):
             return ("已回弹",
-                    monitor.softwareLockEnabled
-                        "距目标 \(formatDistance(distance))，请重新启动 iReloc",
+                    "距目标 \(formatDistance(distance))，请重新启动 iReloc",
                     "exclamationmark.triangle.fill", .red, .white)
         case .simulatedBySoftware:
             return ("软件模拟",
-                    monitor.targetIsSynced
-                        "已同步为目标",
+                    "已同步为目标",
                     "exclamationmark.triangle.fill", .orange, .black)
         case .waiting:
             return ("等待锁定",
