@@ -52,7 +52,7 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
                                       forKey: Self.softwareLockDefaultsKey)
             if !softwareLockEnabled {
                 // 关开关就停掉本 App 开的软件模拟，不留着继续锁。
-                DVTLocationSimulator.shared.stop()
+                Task { @MainActor in DVTLocationSimulator.shared.stop() }
             }
             if let reading {
                 lockState = evaluate(reading)
@@ -333,8 +333,10 @@ final class LocationMonitor: NSObject, ObservableObject, CLLocationManagerDelega
         let coordinate = target.clCoordinate
         lastSoftwareSyncCoordinate = coordinate
         lastSoftwareSyncAt = Date()
-        DVTLocationSimulator.shared.start(latitude: coordinate.latitude,
-                                         longitude: coordinate.longitude)
+        Task { @MainActor in
+            DVTLocationSimulator.shared.start(latitude: coordinate.latitude,
+                                             longitude: coordinate.longitude)
+        }
         softwareSyncMessage =
             "已在本 App 内直接开启软件模拟到目标位置；外设掉了也能继续锁定。状态看下方「软件模拟（直接开启）」卡片。"
     }

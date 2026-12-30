@@ -158,7 +158,7 @@ struct DVTSettingsCard: View {
 
     /// 配对文件可选类型：.plist 为主，.mobiledevicepairing 兜底。
     private static var pairingFileTypes: [UTType] {
-        var types: [UTType] = [.plist]
+        var types: [UTType] = [UTType(filenameExtension: "plist") ?? .data]
         if let pairing = UTType(filenameExtension: "mobiledevicepairing") {
             types.append(pairing)
         }

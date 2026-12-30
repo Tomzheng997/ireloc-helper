@@ -94,7 +94,7 @@ final class PairingFileStore: ObservableObject {
     }
 
     /// 校验一份配对文件数据：非空、是 plist、含远程配对三件套。
-    static func validatePairingData(_ data: Data) throws {
+    nonisolated static func validatePairingData(_ data: Data) throws {
         guard !data.isEmpty else { throw PairingError.emptyFile }
         guard let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else {
             throw PairingError.notAPlist
